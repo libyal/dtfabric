@@ -484,7 +484,7 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         definition_values["attributes"]["format"] = "signed"
 
         # Test with unsupported size.
-        definition_values["attributes"]["size"] = 3
+        definition_values["attributes"]["size"] = 5
 
         with self.assertRaises(errors.DefinitionReaderError):
             definitions_reader._ReadIntegerDataTypeDefinition(
