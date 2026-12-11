@@ -758,7 +758,7 @@ class DataTypeDefinitionsReader:
             definition_name,
             self._SUPPORTED_ATTRIBUTES_INTEGER,
             is_member=is_member,
-            supported_size_values=(1, 2, 4, 8),
+            supported_size_values=(1, 2, 3, 4, 6, 8),
         )
 
         attributes = definition_values.get("attributes")

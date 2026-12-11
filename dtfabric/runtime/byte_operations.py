@@ -1,7 +1,9 @@
 """Byte stream operations."""
 
 import abc
+import operator
 import struct
+import sys
 
 from dtfabric import errors
 
@@ -34,6 +36,78 @@ class ByteStreamOperation:
         Returns:
           bytes: byte stream.
         """
+
+
+class IntegerOperation(ByteStreamOperation):
+    """Byte stream operation for integers without a Python struct format."""
+
+    def __init__(self, byte_size, byte_order, is_signed, number_of_values=1):
+        """Initializes an integer byte stream operation.
+
+        Args:
+          byte_size (int): byte size of an integer.
+          byte_order (str): byte order as used by Python struct.
+          is_signed (bool): True if the integers are signed.
+          number_of_values (Optional[int]): number of integers.
+        """
+        super().__init__()
+        self._byte_size = byte_size
+        self._byte_order = {"<": "little", ">": "big", "=": sys.byteorder}[byte_order]
+        self._is_signed = is_signed
+        self._number_of_values = number_of_values
+
+    def ReadFrom(self, byte_stream):
+        """Reads integers from a byte stream.
+
+        Args:
+          byte_stream (bytes): byte stream.
+
+        Returns:
+          tuple[int, ...]: integer values.
+
+        Raises:
+          OSError: if the byte stream cannot be read.
+        """
+        try:
+            byte_stream = memoryview(byte_stream).cast("B")
+            data_size = self._byte_size * self._number_of_values
+            if len(byte_stream) < data_size:
+                raise ValueError("Byte stream too small")
+            return tuple(
+                int.from_bytes(
+                    byte_stream[offset : offset + self._byte_size],
+                    self._byte_order,
+                    signed=self._is_signed,
+                )
+                for offset in range(0, data_size, self._byte_size)
+            )
+        except (TypeError, ValueError) as exception:
+            raise OSError(f"Unable to read byte stream with error: {exception!s}")
+
+    def WriteTo(self, values):
+        """Writes integers to a byte stream.
+
+        Args:
+          values (tuple[int, ...]): integer values.
+
+        Returns:
+          bytes: byte stream.
+
+        Raises:
+          OSError: if the byte stream cannot be written.
+        """
+        try:
+            values = tuple(values)
+            if len(values) != self._number_of_values:
+                raise ValueError("Incorrect number of integer values")
+            return b"".join(
+                operator.index(value).to_bytes(
+                    self._byte_size, self._byte_order, signed=self._is_signed
+                )
+                for value in values
+            )
+        except (TypeError, ValueError, OverflowError) as exception:
+            raise OSError(f"Unable to write byte stream with error: {exception!s}")
 
 
 class StructOperation(ByteStreamOperation):
