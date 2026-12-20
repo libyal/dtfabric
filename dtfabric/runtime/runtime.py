@@ -2,6 +2,7 @@
 
 import dataclasses
 import keyword
+import sys
 
 from dtfabric import data_types
 from dtfabric import definitions
@@ -45,13 +46,15 @@ class StructureValuesClassFactory:
             while description.endswith("."):
                 description = description[:-1]
 
-            member_data_type = getattr(member_definition, "member_data_type", "")
+            member_data_type = (
+                getattr(member_definition, "member_data_type", None) or ""
+            )
             if isinstance(member_definition, data_types.MemberDataTypeDefinition):
                 member_definition = member_definition.member_data_type_definition
 
             member_type_indicator = member_definition.TYPE_INDICATOR
             if member_type_indicator == definitions.TYPE_INDICATOR_SEQUENCE:
-                element_type_indicator = member_definition.element_data_type
+                element_type_indicator = member_definition.element_data_type or ""
                 member_type_indicator = f"tuple[{element_type_indicator:s}]"
             else:
                 member_type_indicator = cls._PYTHON_NATIVE_TYPES.get(
@@ -137,12 +140,21 @@ class StructureValuesClassFactory:
             (member_definition.name, object, None)
             for member_definition in data_type_definition.members
         ]
-        structure_values_class = dataclasses.make_dataclass(
-            data_type_definition.name,
-            fields,
-            eq=False,
-            repr=False,
-            module=data_type_definition.name,
-        )
+        if sys.version_info >= (3, 12):
+            structure_values_class = dataclasses.make_dataclass(
+                data_type_definition.name,
+                fields,
+                eq=False,
+                repr=False,
+                module=data_type_definition.name,
+            )
+        else:
+            structure_values_class = dataclasses.make_dataclass(
+                data_type_definition.name,
+                fields,
+                eq=False,
+                repr=False,
+            )
+            structure_values_class.__module__ = data_type_definition.name
         structure_values_class.__doc__ = cls._CreateClassDocstring(data_type_definition)
         return structure_values_class

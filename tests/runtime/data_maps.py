@@ -2,6 +2,7 @@
 """Tests for the data type maps."""
 
 import unittest
+from unittest import mock
 import uuid
 import warnings
 
@@ -10,6 +11,7 @@ from dtfabric import definitions
 from dtfabric import errors
 from dtfabric.runtime import byte_operations
 from dtfabric.runtime import data_maps
+from dtfabric.runtime import fabric
 
 from tests import test_lib
 
@@ -645,6 +647,9 @@ class IntegerMapTest(test_lib.BaseTestCase):
         with self.assertRaises(errors.ByteStreamTooSmallError):
             data_type_map.MapByteStream(b"\x12\x34\x56\x78")
 
+        with self.assertRaises(errors.MappingError):
+            data_type_map.MapByteStream(None)
+
 
 class UUIDMapTest(test_lib.BaseTestCase):
     """UUID map tests."""
@@ -710,6 +715,19 @@ class UUIDMapTest(test_lib.BaseTestCase):
         self.assertIsNotNone(folded)
         self.assertEqual(data_type_map.MapByteStream(folded), expected_uuid_value)
 
+        with mock.patch("sys.byteorder", "big"):
+            big_native_map = data_maps.UUIDMap(data_type_definition)
+            self.assertEqual(
+                big_native_map.FoldByteStream(expected_uuid_value),
+                b"\x00\x02\x14\x01\x00\x00\x00\x00\xc0\x00\x00\x00\x00\x00\x00\x46",
+            )
+
+        unsized_uuid = data_types.UUIDDefinition("unsized_uuid")
+        unsized_uuid.size = None
+        unsized_uuid_map = data_maps.UUIDMap(unsized_uuid)
+        with self.assertRaises(errors.MappingError):
+            unsized_uuid_map.MapByteStream(b"\x00" * 16)
+
         data_type_definition.byte_order = "bogus"
         with self.assertRaises(errors.FormatError):
             data_maps.UUIDMap(data_type_definition)
@@ -728,6 +746,12 @@ class ElementSequenceDataTypeMapTest(test_lib.BaseTestCase):
         data_type_definition = definitions_registry.GetDefinitionByName("vector4")
         data_type_map = data_maps.ElementSequenceDataTypeMap(data_type_definition)
         self.assertIsNotNone(data_type_map)
+
+        int32_def = definitions_registry.GetDefinitionByName("int32")
+        bad_count_seq = data_types.SequenceDefinition("bad_count_seq", int32_def)
+        bad_count_seq.number_of_elements_expression = "1 +"
+        with self.assertRaises(errors.FormatError):
+            data_maps.ElementSequenceDataTypeMap(bad_count_seq)
 
     def testCalculateElementsDataSize(self):
         """Tests the _CalculateElementsDataSize function."""
@@ -876,6 +900,24 @@ class ElementSequenceDataTypeMapTest(test_lib.BaseTestCase):
             context = data_maps.DataTypeMapContext(values={"n": "bogus"})
 
             data_type_map._EvaluateNumberOfElements(context)
+
+        # Compiled expression evaluator covers unary, chained compare, bool,
+        # conditional, tuple/list, and nested attribute access.
+        int32_def = definitions_registry.GetDefinitionByName("int32")
+        for expr, expected in (
+            ("(+n) if (0 < n < 10 and n in (1, 5, 9)) else 0", 5),
+            ("0 if (not n or n in [1, 2]) else (n - 1)", 4),
+            ("-(~n) - 1", 5),
+        ):
+            expr_def = data_types.SequenceDefinition("expr_seq", int32_def)
+            expr_def.number_of_elements_expression = expr
+            expr_map = data_maps.ElementSequenceDataTypeMap(expr_def)
+            self.assertEqual(
+                expr_map._EvaluateNumberOfElements(
+                    data_maps.DataTypeMapContext(values={"n": 5})
+                ),
+                expected,
+            )
 
     def testGetElementDataTypeDefinition(self):
         """Tests the _GetElementDataTypeDefinition function."""
@@ -1099,6 +1141,89 @@ class SequenceMapTest(test_lib.BaseTestCase):
         )
         self.assertEqual(sequence_value, (1, 0))
 
+        # Test dynamic primitive sequence bulk fast paths: empty, non-identity
+        # MapValue (char), unaligned elements_data_size, and incremental resume.
+        dyn_int_def = data_types.SequenceDefinition("dyn_int", int32_def)
+        dyn_int_def.number_of_elements_expression = "n"
+        dyn_int_map = data_maps.SequenceMap(dyn_int_def)
+        self.assertEqual(
+            dyn_int_map._CompositeMapByteStream(
+                b"", context=data_maps.DataTypeMapContext(values={"n": 0})
+            ),
+            (),
+        )
+
+        resume_ctx = data_maps.DataTypeMapContext(values={"n": 2})
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            dyn_int_map._CompositeMapByteStream(
+                b"\x01\x00\x00\x00\x02\x00", context=resume_ctx
+            )
+        self.assertEqual(
+            dyn_int_map._CompositeMapByteStream(
+                b"\x02\x00\x00\x00", context=resume_ctx
+            ),
+            (1, 2),
+        )
+
+        char_def = data_types.CharacterDefinition("char")
+        char_def.size = 1
+        dyn_char_def = data_types.SequenceDefinition("dyn_char", char_def)
+        dyn_char_def.number_of_elements_expression = "n"
+        dyn_char_map = data_maps.SequenceMap(dyn_char_def)
+        self.assertEqual(
+            dyn_char_map._CompositeMapByteStream(
+                b"AB", context=data_maps.DataTypeMapContext(values={"n": 2})
+            ),
+            ("A", "B"),
+        )
+
+        unaligned_def = data_types.SequenceDefinition("unaligned", int32_def)
+        unaligned_def.elements_data_size_expression = "sz"
+        unaligned_map = data_maps.SequenceMap(unaligned_def)
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            unaligned_map._CompositeMapByteStream(
+                b"\x01\x00\x00\x00\x02\x00\x00\x00",
+                context=data_maps.DataTypeMapContext(values={"sz": 7}),
+            )
+
+        with self.assertRaises(errors.MappingError):
+            dyn_int_map._CompositeMapByteStream(
+                b"\x01\x00\x00\x00",
+                byte_offset=-1,
+                context=data_maps.DataTypeMapContext(values={"n": 1}),
+            )
+
+        with self.assertRaises(errors.MappingError):
+            dyn_int_map._CompositeMapByteStream(
+                None, context=data_maps.DataTypeMapContext(values={"n": 1})
+            )
+
+        with self.assertRaises(errors.MappingError):
+            dyn_int_map._CompositeMapByteStream(
+                [1, 2, 3, 4], context=data_maps.DataTypeMapContext(values={"n": 1})
+            )
+
+        stale_ctx = data_maps.DataTypeMapContext(values={"n": 1})
+        stale_ctx.state["elements_data_offset"] = 0
+        self.assertEqual(
+            dyn_int_map._CompositeMapByteStream(b"\x01\x00\x00\x00", context=stale_ctx),
+            (1,),
+        )
+        self.assertEqual(stale_ctx.state, {})
+
+        term_only_def = data_types.SequenceDefinition("term_only", int32_def)
+        term_only_def.elements_terminator = 0
+        term_only_map = data_maps.SequenceMap(term_only_def)
+        term_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            term_only_map._CompositeMapByteStream(b"\x01\x00\x00\x00", context=term_ctx)
+        self.assertEqual(
+            term_only_map._CompositeMapByteStream(
+                b"\x00\x00\x00\x00", context=term_ctx
+            ),
+            (1, 0),
+        )
+
     def testLinearFoldByteStream(self):
         """Tests the _LinearFoldByteStream function."""
         definitions_file = self._GetTestFilePath(["sequence.yaml"])
@@ -1124,6 +1249,12 @@ class SequenceMapTest(test_lib.BaseTestCase):
         char_seq_map = data_maps.SequenceMap(char_seq_def)
         self.assertEqual(char_seq_map.FoldByteStream(("A", "\u00e9")), b"A\xe9")
 
+        # Fallback to _operation.WriteTo when _struct_pack is absent.
+        data_type_map._struct_pack = None
+        self.assertEqual(
+            data_type_map._LinearFoldByteStream((1, 2, 3, 4)), expected_sequence_value
+        )
+
     def testLinearMapByteStream(self):
         """Tests the _LinearMapByteStream function."""
         definitions_file = self._GetTestFilePath(["sequence.yaml"])
@@ -1142,6 +1273,45 @@ class SequenceMapTest(test_lib.BaseTestCase):
 
         with self.assertRaises(errors.ByteStreamTooSmallError):
             data_type_map._LinearMapByteStream(b"\x12\x34\x56")
+
+        with self.assertRaises(errors.MappingError):
+            data_type_map._LinearMapByteStream(b"\x01\x00\x00\x00" * 4, byte_offset=-1)
+
+        retry_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            data_type_map._LinearMapByteStream(b"\x12\x34\x56", context=retry_ctx)
+        self.assertEqual(
+            data_type_map._LinearMapByteStream(
+                b"\x01\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00",
+                context=retry_ctx,
+            ),
+            (1, 2, 3, 4),
+        )
+        self.assertEqual(retry_ctx.state, {})
+
+        # Non-identity linear sequence (character) maps via MapValue.
+        char_def = data_types.CharacterDefinition("char")
+        char_def.size = 1
+        char_seq_def = data_types.SequenceDefinition("chars2", char_def)
+        char_seq_def.number_of_elements = 2
+        char_seq_map = data_maps.SequenceMap(char_seq_def)
+        self.assertEqual(char_seq_map._LinearMapByteStream(b"AB"), ("A", "B"))
+
+        # Zero-element linear sequence with context resets state and byte_size.
+        empty_seq_def = data_types.SequenceDefinition("empty_chars", char_def)
+        empty_seq_def.number_of_elements = 0
+        empty_seq_map = data_maps.SequenceMap(empty_seq_def)
+        empty_ctx = data_maps.DataTypeMapContext()
+        empty_ctx.state["stale"] = 1
+        self.assertEqual(empty_seq_map._LinearMapByteStream(b"", context=empty_ctx), ())
+        self.assertEqual(empty_ctx.byte_size, 0)
+        self.assertEqual(empty_ctx.state, {})
+
+        # Unsized linear sequence raises MappingError.
+        unsized_seq_def = data_types.SequenceDefinition("unsized_chars", char_def)
+        unsized_seq_map = data_maps.SequenceMap(unsized_seq_def)
+        with self.assertRaises(errors.MappingError):
+            unsized_seq_map._LinearMapByteStream(b"AB")
 
         data_type_map._operation = None
         with self.assertRaises(errors.MappingError):
@@ -1162,6 +1332,10 @@ class SequenceMapTest(test_lib.BaseTestCase):
             b"\x01\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00"
         )
         self.assertEqual(byte_stream, expected_sequence_value)
+        self.assertEqual(
+            data_maps.SequenceMap.FoldByteStream(data_type_map, (1, 2, 3, 4)),
+            expected_sequence_value,
+        )
 
     def testGetStructFormatString(self):
         """Tests the GetStructFormatString function."""
@@ -1207,6 +1381,13 @@ class SequenceMapTest(test_lib.BaseTestCase):
             b"\x01\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00"
         )
         self.assertEqual(sequence_value, (1, 2, 3, 4))
+        self.assertEqual(
+            data_maps.SequenceMap.MapByteStream(
+                data_type_map,
+                b"\x01\x00\x00\x00\x02\x00\x00\x00\x03\x00\x00\x00\x04\x00\x00\x00",
+            ),
+            (1, 2, 3, 4),
+        )
 
 
 class StreamMapTest(test_lib.BaseTestCase):
@@ -1260,6 +1441,31 @@ class StreamMapTest(test_lib.BaseTestCase):
             int_term_map.FoldByteStream(b"a\x00"),
             b"a\x00\x00\x00",
         )
+
+        # Big-endian, unsized, and overflowing integer terminators.
+        be_elem = data_types.IntegerDefinition("uint16be")
+        be_elem.byte_order = definitions.BYTE_ORDER_BIG_ENDIAN
+        be_elem.size = 2
+        be_elem.format = definitions.FORMAT_UNSIGNED
+        be_term_stream = data_types.StreamDefinition("be_term_stream", be_elem)
+        be_term_stream.elements_terminator = 1
+        be_term_map = data_maps.StreamMap(be_term_stream)
+        self.assertEqual(
+            be_term_map.MapByteStream(b"\x00\x02\x00\x01rest"), b"\x00\x02\x00\x01"
+        )
+
+        overflow_term_stream = data_types.StreamDefinition("overflow_term", be_elem)
+        overflow_term_stream.elements_terminator = 0x100000
+        with self.assertRaises(errors.FormatError):
+            data_maps.StreamMap(overflow_term_stream)
+
+        unsized_elem = data_types.IntegerDefinition("unsized_int")
+        unsized_int_term_stream = data_types.StreamDefinition(
+            "unsized_int_term", unsized_elem
+        )
+        unsized_int_term_stream.elements_terminator = 0
+        with self.assertRaises(errors.FormatError):
+            data_maps.StreamMap(unsized_int_term_stream)
 
     def testFoldByteStream(self):
         """Tests the FoldByteStream function."""
@@ -1388,6 +1594,19 @@ class StreamMapTest(test_lib.BaseTestCase):
         with self.assertRaises(errors.MappingError):
             unsized_term_map.MapByteStream(b"abc\x00")
 
+        # Missing aligned terminator in bytes and memoryview records offset in context.
+        term_def = definitions_registry.GetDefinitionByName(
+            "utf16le_stream_with_terminator"
+        )
+        term_map = data_maps.StreamMap(term_def)
+        term_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            term_map.MapByteStream(b"a\x00b\x00", context=term_ctx)
+        self.assertEqual(term_ctx.state.get("elements_data_offset"), 4)
+
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            term_map.MapByteStream(memoryview(b"a\x00b\x00"))
+
 
 class StringMapTest(test_lib.BaseTestCase):
     """String map tests."""
@@ -1478,6 +1697,16 @@ class StringMapTest(test_lib.BaseTestCase):
         int_term_string.elements_terminator = 0
         int_term_string_map = data_maps.StringMap(int_term_string)
         self.assertEqual(int_term_string_map.MapByteStream(b"hello\x00world"), "hello")
+
+        # Purely terminated UTF-16 string strips aligned 2-byte terminator.
+        wchar_def = data_types.CharacterDefinition("wchar16")
+        wchar_def.size = 2
+        utf16_term_def = data_types.StringDefinition("utf16_term", wchar_def)
+        utf16_term_def.encoding = "utf-16-le"
+        utf16_term_def.elements_terminator = b"\x00\x00"
+        utf16_term_map = data_maps.StringMap(utf16_term_def)
+        utf16_bytes = "hi".encode("utf-16-le") + b"\x00\x00" + "no".encode("utf-16-le")
+        self.assertEqual(utf16_term_map.MapByteStream(utf16_bytes), "hi")
 
 
 class StructureMapTest(test_lib.BaseTestCase):
@@ -1597,6 +1826,12 @@ class StructureMapTest(test_lib.BaseTestCase):
         with self.assertRaises(errors.FoldingError):
             box_map._CompositeFoldByteStream(box_value)
 
+        # Test when a child map's FoldByteStream returns None.
+        with mock.patch.object(
+            data_type_map._data_type_maps[0], "FoldByteStream", return_value=None
+        ):
+            self.assertIsNone(data_type_map._CompositeFoldByteStream(utf16_string))
+
     def testCompositeMapByteStream(self):
         """Tests the _CompositeMapByteStream function."""
         definitions_file = self._GetTestFilePath(["structure_with_string.yaml"])
@@ -1711,6 +1946,18 @@ class StructureMapTest(test_lib.BaseTestCase):
             data_type_definition = EmptyDataTypeDefinition("empty")
             data_type_map._GetMemberDataTypeMaps(data_type_definition)
 
+        # Unhashable supported values fall back from frozenset to tuple.
+        unhashable_struct = data_types.StructureDefinition("unhashable_struct")
+        unhashable_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "x",
+                definitions_registry.GetDefinitionByName("int32"),
+                values=[[1]],
+            )
+        )
+        unhashable_map = data_maps.StructureMap(unhashable_struct)
+        self.assertEqual(unhashable_map._member_allowed_values, (([1],),))
+
     def testLinearFoldByteStream(self):
         """Tests the _LinearFoldByteStream function."""
         definitions_file = self._GetTestFilePath(["structure.yaml"])
@@ -1764,6 +2011,32 @@ class StructureMapTest(test_lib.BaseTestCase):
             b"\xe9\xaa",
         )
 
+        # Single-member linear structure folding.
+        single_struct = data_types.StructureDefinition("single_struct")
+        single_struct.byte_order = definitions.BYTE_ORDER_LITTLE_ENDIAN
+        single_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "value", definitions_registry.GetDefinitionByName("int32")
+            )
+        )
+        single_map = data_maps.StructureMap(single_struct)
+        self.assertEqual(
+            single_map.FoldByteStream(single_map.CreateStructureValues(value=42)),
+            b"\x2a\x00\x00\x00",
+        )
+        self.assertEqual(
+            data_maps.StructureMap.FoldByteStream(
+                single_map, single_map.CreateStructureValues(value=42)
+            ),
+            b"\x2a\x00\x00\x00",
+        )
+
+        # Fallback to _operation.WriteTo when _struct_pack is absent.
+        data_type_map._struct_pack = None
+        self.assertEqual(
+            data_type_map._LinearFoldByteStream(point3d), expected_byte_stream
+        )
+
     def testLinearMapByteStream(self):
         """Tests the _LinearMapByteStream function."""
         definitions_file = self._GetTestFilePath(["structure.yaml"])
@@ -1795,6 +2068,41 @@ class StructureMapTest(test_lib.BaseTestCase):
         self.assertEqual(point3d.x, 0x01000000)
         self.assertEqual(point3d.y, 0x02000000)
         self.assertEqual(point3d.z, 0x03000000)
+
+        with self.assertRaises(errors.MappingError):
+            data_type_map._LinearMapByteStream(byte_stream, byte_offset=-1)
+
+        # Fallback to _operation.ReadFrom when _struct_unpack_from is absent.
+        data_type_map._struct_unpack_from = None
+        point3d = data_type_map._LinearMapByteStream(byte_stream)
+        self.assertEqual(point3d.x, 0x01000000)
+
+        # Missing _byte_size raises MappingError.
+        data_type_map._byte_size = None
+        with self.assertRaises(errors.MappingError):
+            data_type_map._LinearMapByteStream(byte_stream)
+
+        # Non-identity linear structure (char + int) with allowed value validation.
+        char_def = data_types.CharacterDefinition("char")
+        char_def.size = 1
+        int32_def = definitions_registry.GetDefinitionByName("int32")
+        mixed_linear = data_types.StructureDefinition("mixed_linear")
+        mixed_linear.byte_order = definitions.BYTE_ORDER_LITTLE_ENDIAN
+        mixed_linear.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "ch", char_def, data_type="char", values=["A"]
+            )
+        )
+        mixed_linear.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("num", int32_def, data_type="int32")
+        )
+        mixed_linear_map = data_maps.StructureMap(mixed_linear)
+        mapped_mixed = mixed_linear_map._LinearMapByteStream(b"A\x05\x00\x00\x00")
+        self.assertEqual(mapped_mixed.ch, "A")
+        self.assertEqual(mapped_mixed.num, 5)
+
+        with self.assertRaises(errors.MappingError):
+            mixed_linear_map._LinearMapByteStream(b"B\x05\x00\x00\x00")
 
     # TODO: add tests for CreateStructureValues.
 
@@ -1864,6 +2172,8 @@ class StructureMapTest(test_lib.BaseTestCase):
         self.assertEqual(point3d.x, 0x01000000)
         self.assertEqual(point3d.y, 0x02000000)
         self.assertEqual(point3d.z, 0x03000000)
+        point3d = data_maps.StructureMap.MapByteStream(data_type_map, byte_stream)
+        self.assertEqual(point3d.x, 0x01000000)
 
     def testMapByteStreamWithSequence(self):
         """Tests the MapByteStream function with a sequence."""
@@ -2247,6 +2557,285 @@ class StructureMapTest(test_lib.BaseTestCase):
             three_field_map.MapByteStream(b"\x06\x00", context=hint_context)
 
         self.assertEqual(three_field_map.GetSizeHint(context=hint_context), 10)
+
+        # GetSizeHint must respect conditions and forward external context values.
+        cond_file = self._GetTestFilePath(["structure_with_condition.yaml"])
+        cond_registry = self._CreateDefinitionRegistryFromFile(cond_file)
+        cond_map = data_maps.StructureMap(
+            cond_registry.GetDefinitionByName("structure_with_condition")
+        )
+        # Before flags is mapped, stop at the first conditional member (2 + 4 = 6).
+        self.assertEqual(cond_map.GetSizeHint(), 6)
+
+        cond_context = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            cond_map.MapByteStream(b"\x01\x00", context=cond_context)
+        # With flags=0x0001, conditional_data1 is included and conditional_data2
+        # is skipped: 2 + 4 + 4 + 4 + 4 = 18.
+        self.assertEqual(cond_map.GetSizeHint(context=cond_context), 18)
+
+        ctx_file = self._GetTestFilePath(["structure_with_context.yaml"])
+        ctx_registry = self._CreateDefinitionRegistryFromFile(ctx_file)
+        ctx_map = data_maps.StructureMap(
+            ctx_registry.GetDefinitionByName("instance_block_header")
+        )
+        self.assertEqual(
+            ctx_map.GetSizeHint(
+                context=data_maps.DataTypeMapContext(values={"number_of_properties": 3})
+            ),
+            17,
+        )
+
+        # Non-boolean condition in GetSizeHint stops cleanly.
+        non_bool_cond = data_types.StructureDefinition("non_bool_hint")
+        non_bool_cond.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "x", byte_def, condition="1 + 1", data_type="byte"
+            )
+        )
+        self.assertEqual(data_maps.StructureMap(non_bool_cond).GetSizeHint(), 0)
+
+    def testAuditRegressions(self):
+        """Tests regressions for cache, byte order, padding, sizes, and scoping."""
+        # 1 & 2: Cache collision by name and byte-order copy renaming nested struct.
+        nested_yaml = (
+            b"name: uint16\ntype: integer\nattributes: {format: unsigned, size: 2}\n"
+            b"---\nname: uint32\ntype: integer\n"
+            b"attributes: {format: unsigned, size: 4, byte_order: little-endian}\n"
+            b"---\nname: byte\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: inner\ntype: structure\nmembers:\n"
+            b"- name: size\n  data_type: uint16\n"
+            b"- name: data\n  type: stream\n  element_data_type: byte\n"
+            b"  elements_data_size: inner.size\n"
+            b"---\nname: outer\ntype: structure\n"
+            b"attributes: {byte_order: little-endian}\nmembers:\n"
+            b"- name: item\n  data_type: inner\n"
+            b"---\nname: collide\ntype: structure\nmembers:\n"
+            b"- name: count\n  data_type: uint32\n"
+            b"- name: uint32\n  type: string\n  encoding: ascii\n"
+            b"  element_data_type: byte\n  elements_data_size: 4\n"
+        )
+        nested_fabric = fabric.DataTypeFabric(yaml_definition=nested_yaml)
+        outer_val = nested_fabric.CreateDataTypeMap("outer").MapByteStream(
+            b"\x03\x00abc"
+        )
+        self.assertEqual(outer_val.item.data, b"abc")
+
+        collide_val = nested_fabric.CreateDataTypeMap("collide").MapByteStream(
+            b"\x01\x00\x00\x00test"
+        )
+        self.assertEqual(collide_val.count, 1)
+        self.assertEqual(collide_val.uint32, "test")
+
+        # 3: Padding member with value maps and validates via composite path.
+        pad_yaml = (
+            b"name: uint16\ntype: integer\n"
+            b"attributes: {format: unsigned, size: 2, byte_order: little-endian}\n"
+            b"---\nname: padded\ntype: structure\nmembers:\n"
+            b"- name: size\n  data_type: uint16\n"
+            b"- name: pad\n  type: padding\n  alignment_size: 4\n"
+            b'  value: "\\x00\\x00"\n'
+        )
+        pad_fabric = fabric.DataTypeFabric(yaml_definition=pad_yaml)
+        pad_map = pad_fabric.CreateDataTypeMap("padded")
+        self.assertEqual(pad_map.MapByteStream(b"\x01\x00\x00\x00").pad, b"\x00\x00")
+        with self.assertRaises(errors.MappingError):
+            pad_map.MapByteStream(b"\x01\x00\xff\xff")
+
+        # 4 & 5: Float division rejected as MappingError; static zero sizes succeed.
+        size_yaml = (
+            b"name: byte\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: empty_stream\ntype: stream\nelement_data_type: byte\n"
+            b"elements_data_size: 0\n"
+            b"---\nname: empty_seq\ntype: sequence\nelement_data_type: byte\n"
+            b"number_of_elements: 0\n"
+            b"---\nname: div_stream\ntype: stream\nelement_data_type: byte\n"
+            b"elements_data_size: total / 2\n"
+        )
+        size_fabric = fabric.DataTypeFabric(yaml_definition=size_yaml)
+        self.assertEqual(
+            size_fabric.CreateDataTypeMap("empty_stream").MapByteStream(b""), b""
+        )
+        empty_seq_map = size_fabric.CreateDataTypeMap("empty_seq")
+        self.assertEqual(empty_seq_map.MapByteStream(b""), ())
+        self.assertEqual(empty_seq_map.FoldByteStream(()), b"")
+        with self.assertRaises(errors.FoldingError):
+            empty_seq_map.FoldByteStream((1,))
+        with self.assertRaises(errors.MappingError):
+            size_fabric.CreateDataTypeMap("div_stream").MapByteStream(
+                b"abcd", context=data_maps.DataTypeMapContext(values={"total": 4})
+            )
+
+        # 6: Parent byte order propagates to composite elements in sequences.
+        be_yaml = (
+            b"name: int32\ntype: integer\nattributes: {format: signed, size: 4}\n"
+            b"---\nname: pt\ntype: structure\nmembers:\n- name: x\n  data_type: int32\n"
+            b"---\nname: be_container\ntype: structure\n"
+            b"attributes: {byte_order: big-endian}\nmembers:\n"
+            b"- name: pts\n  type: sequence\n  element_data_type: pt\n"
+            b"  number_of_elements: 1\n"
+        )
+        be_fabric = fabric.DataTypeFabric(yaml_definition=be_yaml)
+        be_val = be_fabric.CreateDataTypeMap("be_container").MapByteStream(
+            b"\x00\x00\x00\x01"
+        )
+        self.assertEqual(be_val.pts[0].x, 1)
+
+        # 7: Multi-byte terminator on byte stream, UTF-16 alignment, and memoryview.
+        term_yaml = (
+            b"name: byte\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: wchar16\ntype: character\n"
+            b"attributes: {size: 2, byte_order: little-endian}\n"
+            b"---\nname: crlf_stream\ntype: stream\nelement_data_type: byte\n"
+            b'elements_terminator: "\\r\\n"\n'
+            b"---\nname: utf16_fixed\ntype: string\nencoding: utf-16-le\n"
+            b"element_data_type: wchar16\nelements_data_size: 8\n"
+            b'elements_terminator: "\\x00"\n'
+        )
+        term_fabric = fabric.DataTypeFabric(yaml_definition=term_yaml)
+        self.assertEqual(
+            term_fabric.CreateDataTypeMap("crlf_stream").MapByteStream(
+                b"hello\r\nworld"
+            ),
+            b"hello\r\n",
+        )
+        utf16_map = term_fabric.CreateDataTypeMap("utf16_fixed")
+        utf16_bytes = "AB\x00\x00".encode("utf-16-le")
+        self.assertEqual(utf16_map.MapByteStream(utf16_bytes), "AB")
+        self.assertEqual(utf16_map.MapByteStream(memoryview(utf16_bytes)), "AB")
+
+        # 8 & 10 & 11 & 14: Recursive same-name scoping, sized sequence of
+        # terminated streams, composite fold external context, condition syntax error.
+        u16 = data_types.IntegerDefinition("uint16")
+        u16.size = 2
+        u16.format = definitions.FORMAT_UNSIGNED
+        u16.byte_order = definitions.BYTE_ORDER_LITTLE_ENDIAN
+        byte_def = data_types.IntegerDefinition("byte")
+        byte_def.size = 1
+        byte_def.format = definitions.FORMAT_UNSIGNED
+
+        inner_node = data_types.StructureDefinition("node")
+        inner_node.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("size", u16, data_type="uint16")
+        )
+        inner_data = data_types.StreamDefinition("data", byte_def)
+        inner_data.elements_data_size_expression = "node.size"
+        inner_node.AddMemberDefinition(inner_data)
+
+        outer_node = data_types.StructureDefinition("node")
+        outer_node.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("size", u16, data_type="uint16")
+        )
+        outer_node.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("child", inner_node, data_type="node")
+        )
+        mapped_node = data_maps.StructureMap(outer_node).MapByteStream(
+            b"\x01\x00\x03\x00xyz"
+        )
+        self.assertEqual(mapped_node.child.data, b"xyz")
+
+        zstream = data_types.StreamDefinition("zstream", byte_def)
+        zstream.elements_terminator = b"\x00"
+        zseq = data_types.SequenceDefinition("zseq", zstream)
+        zseq.elements_data_size = 4
+        self.assertEqual(
+            data_maps.SequenceMap(zseq).MapByteStream(b"\x00ab\x00"),
+            (b"\x00", b"ab\x00"),
+        )
+
+        ext_struct = data_types.StructureDefinition("ext_struct")
+        ext_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("tag", byte_def, data_type="byte")
+        )
+        ext_data = data_types.StreamDefinition("data", byte_def)
+        ext_data.elements_data_size_expression = "ext_len"
+        ext_struct.AddMemberDefinition(ext_data)
+        ext_map = data_maps.StructureMap(ext_struct)
+        self.assertEqual(
+            ext_map.FoldByteStream(
+                ext_map.CreateStructureValues(tag=1, data=b"abc"),
+                context=data_maps.DataTypeMapContext(values={"ext_len": 3}),
+            ),
+            b"\x01abc",
+        )
+
+        bad_syntax_struct = data_types.StructureDefinition("bad_syntax")
+        bad_syntax_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "x", byte_def, condition="a +", data_type="byte"
+            )
+        )
+        with self.assertRaises(errors.FormatError):
+            data_maps.StructureMap(bad_syntax_struct)
+
+        # Pass-2 regressions: chunked StructureGroupMap in a sequence, negative
+        # byte_offset, StreamMap.FoldByteStream type validation, None child map,
+        # and PaddingMap.MapByteStream(None).
+        group_seq_yaml = (
+            b"name: uint8\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: tok_base\ntype: structure\nmembers:\n"
+            b"- name: kind\n  data_type: uint8\n"
+            b"---\nname: tok_a\ntype: structure\nmembers:\n"
+            b"- name: kind\n  data_type: uint8\n  value: 1\n"
+            b"- name: size\n  data_type: uint8\n"
+            b"- name: data\n  type: stream\n  element_data_type: uint8\n"
+            b"  elements_data_size: tok_a.size\n"
+            b"---\nname: tok\ntype: structure-group\nbase: tok_base\n"
+            b"identifier: kind\nmembers: [tok_a]\n"
+            b"---\nname: toks\ntype: sequence\nelement_data_type: tok\n"
+            b"number_of_elements: 2\n"
+        )
+        group_seq_map = fabric.DataTypeFabric(
+            yaml_definition=group_seq_yaml
+        ).CreateDataTypeMap("toks")
+        chunk_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            group_seq_map.MapByteStream(b"\x01\x02", context=chunk_ctx)
+        tokens = group_seq_map.MapByteStream(b"AB\x01\x02CD", context=chunk_ctx)
+        self.assertEqual([t.data for t in tokens], [b"AB", b"CD"])
+        self.assertEqual(chunk_ctx.byte_size, 8)
+
+        # Negative byte_offset rejected across map types.
+        s4_def = data_types.StreamDefinition("s4", byte_def)
+        s4_def.elements_data_size = 4
+        s4_map = data_maps.StreamMap(s4_def)
+        with self.assertRaises(errors.MappingError):
+            s4_map.MapByteStream(b"abcd", byte_offset=-2)
+        with self.assertRaises(errors.MappingError):
+            data_maps.IntegerMap(u16).MapByteStream(b"\x01\x00", byte_offset=-1)
+        with self.assertRaises(errors.MappingError):
+            ext_map.MapByteStream(b"\x01abc", byte_offset=-1)
+
+        # StreamMap.FoldByteStream rejects non-bytes values as FoldingError.
+        for bad_stream_value in ("abcd", None, 123):
+            with self.assertRaises(errors.FoldingError):
+                s4_map.FoldByteStream(bad_stream_value)
+        self.assertEqual(s4_map.FoldByteStream(bytearray(b"abcd")), b"abcd")
+
+        # StructureMap with unmapped child handles GetSizeHint and FoldByteStream.
+        union_def = data_types.UnionDefinition("u")
+        union_def.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("a", u16, data_type="uint16")
+        )
+        struct_with_union = data_types.StructureDefinition("s_union")
+        struct_with_union.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("u", union_def, data_type="u")
+        )
+        struct_with_union_map = data_maps.StructureMap(struct_with_union)
+        self.assertEqual(struct_with_union_map.GetSizeHint(), 0)
+        with self.assertRaises(errors.FoldingError):
+            struct_with_union_map.FoldByteStream(
+                struct_with_union_map.CreateStructureValues(u=1)
+            )
+
+        # PaddingMap.MapByteStream(None) raises MappingError.
+        pad_only_map = data_maps.PaddingMap(
+            data_types.PaddingDefinition("pad", alignment_size=4)
+        )
+        with self.assertRaises(errors.MappingError):
+            pad_only_map.MapByteStream(None)
+        with self.assertRaises(errors.MappingError):
+            pad_only_map.MapByteStream(b"\x00\x00\x00\x00", byte_offset=-1)
 
 
 class PaddingMapTest(test_lib.BaseTestCase):
@@ -2651,16 +3240,59 @@ class StructureGroupMapTest(test_lib.BaseTestCase):
         with self.assertRaises(errors.ByteStreamTooSmallError):
             data_type_map.MapByteStream(b"")
 
+        small_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            data_type_map.MapByteStream(b"", context=small_ctx)
+        self.assertEqual(small_ctx.requested_size, 1)
+
+        with self.assertRaises(errors.MappingError):
+            data_type_map.MapByteStream(b"\x01", byte_offset=-1)
+
+        with self.assertRaises(errors.MappingError):
+            data_type_map.MapByteStream([1])
+
         with self.assertRaises(errors.MappingError):
             data_type_map.MapByteStream(None)
 
-        # Test member map raising ByteStreamTooSmallError and MappingError.
+        # Test member map raising ByteStreamTooSmallError, MappingError, and
+        # succeeding for a non-default group member.
         context = data_maps.DataTypeMapContext()
         with self.assertRaises(errors.ByteStreamTooSmallError):
             data_type_map.MapByteStream(b"\x2d\x00", context=context)
 
+        # Invalid UTF-8/ASCII payload triggers MappingError in member map.
         with self.assertRaises(errors.MappingError):
-            data_type_map.MapByteStream(b"\x2d\x01\x00\x00\x00\x02\x00\x00")
+            data_type_map.MapByteStream(b"\x2d\x01\x00\x00\x00\x02\x00\x02\xff\xfe")
+
+        context = data_maps.DataTypeMapContext()
+        mapped_token = data_type_map.MapByteStream(
+            b"\x2d\x01\x00\x00\x00\x02\x00\x02hi", context=context
+        )
+        self.assertEqual(mapped_token.token_type, 0x2D)
+        self.assertEqual(mapped_token.argument_index, 1)
+        self.assertEqual(mapped_token.argument_name, 2)
+        self.assertEqual(mapped_token.argument_value_size, 2)
+        self.assertEqual(mapped_token.argument_value, "hi")
+        self.assertEqual(context.byte_size, 10)
+
+        # Test external context values are forwarded to group members.
+        group_yaml = (
+            b"name: uint8\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: tok_base\ntype: structure\nmembers:\n"
+            b"- name: kind\n  data_type: uint8\n"
+            b"---\nname: tok_a\ntype: structure\nmembers:\n"
+            b"- name: kind\n  data_type: uint8\n  value: 1\n"
+            b"- name: payload\n  type: stream\n  element_data_type: uint8\n"
+            b"  elements_data_size: ext_len\n"
+            b"---\nname: tok_group\ntype: structure-group\nbase: tok_base\n"
+            b"identifier: kind\nmembers: [tok_a]\n"
+        )
+        group_fabric = fabric.DataTypeFabric(yaml_definition=group_yaml)
+        tok_group_map = group_fabric.CreateDataTypeMap("tok_group")
+        ext_context = data_maps.DataTypeMapContext(values={"ext_len": 3})
+        mapped_ext = tok_group_map.MapByteStream(b"\x01abc", context=ext_context)
+        self.assertEqual(mapped_ext.payload, b"abc")
+        self.assertEqual(ext_context.byte_size, 4)
 
         # Test with default data type definition.
         data_type_definition.default = data_type_definition.base
@@ -2677,6 +3309,37 @@ class StructureGroupMapTest(test_lib.BaseTestCase):
         data_type_definition.identifier = "missing_attribute"
         with self.assertRaises(errors.MappingError):
             data_type_map_with_default.MapByteStream(b"\x01")
+
+        # Multi-member base structure uses non-fast-path base mapping and resume.
+        multi_base_yaml = (
+            b"name: uint8\ntype: integer\nattributes: {format: unsigned, size: 1}\n"
+            b"---\nname: multi_base\ntype: structure\nmembers:\n"
+            b"- name: flags\n  data_type: uint8\n"
+            b"- name: kind\n  data_type: uint8\n"
+            b"---\nname: multi_a\ntype: structure\nmembers:\n"
+            b"- name: flags\n  data_type: uint8\n"
+            b"- name: kind\n  data_type: uint8\n  value: 1\n"
+            b"- name: value\n  data_type: uint8\n"
+            b"---\nname: multi_group\ntype: structure-group\nbase: multi_base\n"
+            b"identifier: kind\nmembers: [multi_a]\n"
+        )
+        multi_group_map = fabric.DataTypeFabric(
+            yaml_definition=multi_base_yaml
+        ).CreateDataTypeMap("multi_group")
+
+        with self.assertRaises(errors.MappingError):
+            multi_group_map.MapByteStream(None)
+
+        multi_ctx = data_maps.DataTypeMapContext()
+        with self.assertRaises(errors.ByteStreamTooSmallError):
+            multi_group_map.MapByteStream(b"\x05", context=multi_ctx)
+        self.assertEqual(multi_ctx.requested_size, 2)
+
+        mapped_multi = multi_group_map.MapByteStream(b"\x05\x01\x2a", context=multi_ctx)
+        self.assertEqual(mapped_multi.flags, 5)
+        self.assertEqual(mapped_multi.kind, 1)
+        self.assertEqual(mapped_multi.value, 0x2A)
+        self.assertEqual(multi_ctx.byte_size, 3)
 
 
 class DataTypeMapFactoryTest(test_lib.BaseTestCase):
@@ -2717,6 +3380,17 @@ class DataTypeMapFactoryTest(test_lib.BaseTestCase):
             data_type_definition
         )
         self.assertIsNone(data_type_map)
+
+        with (
+            mock.patch.object(data_maps.DataTypeMapFactory, "_MAP_PER_DEFINITION", {}),
+            mock.patch("importlib.import_module") as mock_import,
+        ):
+            self.assertIsNone(
+                data_maps.DataTypeMapFactory.CreateDataTypeMapByType(
+                    data_type_definition
+                )
+            )
+            mock_import.assert_called_once_with("dtfabric.runtime.data_maps")
 
     def testGetDataTypeDefinition(self):
         """Tests the GetDataTypeDefinition function."""

@@ -2053,9 +2053,90 @@ class YAMLDataTypeDefinitionsFileReaderTest(test_lib.BaseTestCase):
             "name: [unclosed\n",
             "name: *undefined_alias\n",
             "- not_a_mapping\n",
+            "name: 123\ntype: integer\n",
+            "name: s\ntype: [integer]\n",
+            "name: s\ntype: integer\naliases: LONG\n",
             "name: s\ntype: integer\nattributes: [size]\n",
+            'name: b\ntype: boolean\nattributes:\n  size: 1\n  false_value: "0"\n',
+            "name: b\ntype: boolean\nattributes:\n  size: 1\n  true_value: true\n",
+            "name: s\ntype: structure\nmembers: bad\n",
             "name: s\ntype: structure\nmembers: [not_a_mapping]\n",
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: 123\n  data_type: b\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: x\n  data_type: 123\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: x\n  data_type: b\n  values: test\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                '- name: x\n  data_type: b\n  value: "\u2603"\n'
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_data_size: true\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_data_size: [4]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "number_of_elements: true\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "number_of_elements: [4]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_terminator: '\xff'\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: f\ntype: structure-family\nbase: b\nmembers: bad\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: f\ntype: structure-family\nbase: b\nmembers: [123]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "default: 123\nmembers: [b]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: bad\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: [123]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: [b]\n"
+            ),
+            "name: e\ntype: enumeration\nvalues: bad\n",
             "name: e\ntype: enumeration\nvalues: [1]\n",
+            "name: f\ntype: format\nlayout: bad\n",
             "name: f\ntype: format\nlayout: [not_a_mapping]\n",
         ):
             definitions_registry = registry.DataTypeDefinitionsRegistry()

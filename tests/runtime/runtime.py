@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Tests for the run-time object."""
 
+import sys
 import types
 import unittest
+from unittest import mock
 
 from dtfabric import data_types
 from dtfabric.runtime import runtime
@@ -42,6 +44,20 @@ class StructureValuesClassFactoryTest(test_lib.BaseTestCase):
             structure_definition
         )
         self.assertIn("member (int): test member.", class_docstring)
+
+        # Wrapped padding member with member_data_type=None must not fail.
+        padded_structure = data_types.StructureDefinition("padded_struct")
+        padded_structure.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "pad",
+                data_types.PaddingDefinition("pad", alignment_size=4),
+                values=[b"\x00\x00"],
+            )
+        )
+        padded_docstring = runtime.StructureValuesClassFactory._CreateClassDocstring(
+            padded_structure
+        )
+        self.assertIn("pad (): pad.", padded_docstring)
 
     def testValidateDataTypeDefinition(self):
         """Tests the _ValidateDataTypeDefinition function."""
@@ -107,6 +123,14 @@ class StructureValuesClassFactoryTest(test_lib.BaseTestCase):
             data_type_definition
         )
         self.assertIsNotNone(structure_values_class)
+        self.assertEqual(structure_values_class.__module__, "point3d")
+
+        # Verify Python 3.10/3.11 fallback path sets __module__ without module=.
+        with mock.patch.object(sys, "version_info", (3, 11, 0)):
+            fallback_class = runtime.StructureValuesClassFactory.CreateClass(
+                data_type_definition
+            )
+        self.assertEqual(fallback_class.__module__, "point3d")
 
         # Ensure descriptions with triple quotes or backslashes cannot inject code
         # or cause syntax errors.

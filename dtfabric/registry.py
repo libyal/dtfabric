@@ -1,6 +1,5 @@
 """The data type definitions registry."""
 
-
 class DataTypeDefinitionsRegistry:
     """Data type definitions registry."""
 
@@ -45,10 +44,13 @@ class DataTypeDefinitionsRegistry:
           DataTypeDefinition: data type definition or None if not available.
         """
         lookup_name = name.lower()
-        if lookup_name not in self._definitions:
-            lookup_name = self._aliases.get(lookup_name, lookup_name)
+        definition = self._definitions.get(lookup_name)
+        if definition is None:
+            alias_name = self._aliases.get(lookup_name)
+            if alias_name is not None:
+                definition = self._definitions.get(alias_name)
 
-        return self._definitions.get(lookup_name)
+        return definition
 
     def GetDefinitions(self):
         """Retrieves the data type definitions.

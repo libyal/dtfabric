@@ -53,7 +53,7 @@ members:
   type: string
   encoding: ascii
   element_data_type: char
-  elements_data_size: bsm_token_data_arg32.argument_value_size
+  elements_data_size: bsm_token_arg32.argument_value_size
 ---
 name: bsm_token_arg64
 type: structure
@@ -73,7 +73,7 @@ members:
   type: string
   encoding: ascii
   element_data_type: char
-  elements_data_size: bsm_token_data_arg64.argument_value_size
+  elements_data_size: bsm_token_arg64.argument_value_size
 ---
 name: bsm_token_base
 type: structure

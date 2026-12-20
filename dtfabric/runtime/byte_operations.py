@@ -60,7 +60,6 @@ class StructOperation(ByteStreamOperation):
 
         super().__init__()
         self._struct = struct_object
-        self._struct_format_string = format_string
 
     def ReadFrom(self, byte_stream, byte_offset=0):
         """Read values from a byte stream.

@@ -1,7 +1,6 @@
 """Data type definitions."""
 
 import abc
-import collections
 
 from dtfabric import definitions
 
@@ -305,14 +304,19 @@ class ElementSequenceDataTypeDefinition(StorageDataTypeDefinition):
         if self.elements_data_size:
             return self.elements_data_size
 
-        if not self.number_of_elements:
-            return None
+        if self.number_of_elements:
+            element_byte_size = self.element_data_type_definition.GetByteSize()
+            if not element_byte_size:
+                return None
 
-        element_byte_size = self.element_data_type_definition.GetByteSize()
-        if not element_byte_size:
-            return None
+            return element_byte_size * self.number_of_elements
 
-        return element_byte_size * self.number_of_elements
+        if (self.elements_data_size == 0 and self.number_of_elements is None) or (
+            self.number_of_elements == 0 and self.elements_data_size is None
+        ):
+            return 0
+
+        return None
 
 
 class SequenceDefinition(ElementSequenceDataTypeDefinition):
@@ -392,7 +396,7 @@ class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
         self._byte_size = None
-        self._members_by_name = collections.OrderedDict()
+        self._members_by_name = {}
         self.sections = []
 
     @property
@@ -551,9 +555,15 @@ class StructureDefinition(DataTypeDefinitionWithMembers):
         if self._byte_size is None and self._members_by_name:
             self._byte_size = 0
             for member_definition in self._members_by_name.values():
+                unwrapped_member = (
+                    member_definition.member_data_type_definition
+                    if isinstance(member_definition, MemberDataTypeDefinition)
+                    and not member_definition.condition
+                    else member_definition
+                )
                 if (
-                    not isinstance(member_definition, PaddingDefinition)
-                    or not member_definition.alignment_size
+                    not isinstance(unwrapped_member, PaddingDefinition)
+                    or not unwrapped_member.alignment_size
                 ):
                     byte_size = member_definition.GetByteSize()
                     if byte_size is None:
@@ -562,10 +572,10 @@ class StructureDefinition(DataTypeDefinitionWithMembers):
 
                 else:
                     _, byte_size = divmod(
-                        self._byte_size, member_definition.alignment_size
+                        self._byte_size, unwrapped_member.alignment_size
                     )
                     if byte_size > 0:
-                        byte_size = member_definition.alignment_size - byte_size
+                        byte_size = unwrapped_member.alignment_size - byte_size
 
                 self._byte_size += byte_size
 
@@ -808,7 +818,7 @@ class StructureCollectionDefinition(LayoutDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self._members_by_name = collections.OrderedDict()
+        self._members_by_name = {}
         self.base = base_definition
 
     @property

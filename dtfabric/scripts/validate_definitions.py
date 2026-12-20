@@ -71,7 +71,7 @@ class DefinitionsValidator:
                 f"Unable to validate file: {path:s} with error: {exception!s}"
             )
 
-        except OSError as exception:
+        except (OSError, UnicodeDecodeError) as exception:
             logging.warning(f"Unable to read file: {path:s} with error: {exception!s}")
 
         return result

@@ -151,6 +151,15 @@ class ElementSequenceDataTypeDefinitionTest(test_lib.BaseTestCase):
         byte_size = data_type_definition.GetByteSize()
         self.assertIsNone(byte_size)
 
+        element_definition.size = 4
+        data_type_definition.elements_data_size = 0
+        data_type_definition.number_of_elements = None
+        self.assertEqual(data_type_definition.GetByteSize(), 0)
+
+        data_type_definition.elements_data_size = None
+        data_type_definition.number_of_elements = 0
+        self.assertEqual(data_type_definition.GetByteSize(), 0)
+
 
 class SequenceDefinitionTest(test_lib.BaseTestCase):
     """Sequence data type definition tests."""
@@ -373,6 +382,22 @@ class StructureDefinitionTest(test_lib.BaseTestCase):
 
         byte_size = data_type_definition.GetByteSize()
         self.assertEqual(byte_size, 4)
+
+        # Wrapped value-checked padding without condition preserves fixed size.
+        padded_struct = data_types.StructureDefinition("padded_struct")
+        uint16_def = data_types.IntegerDefinition("uint16")
+        uint16_def.size = 2
+        padded_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("size", uint16_def, data_type="uint16")
+        )
+        padded_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "pad",
+                data_types.PaddingDefinition("pad", alignment_size=4),
+                values=[b"\x00\x00"],
+            )
+        )
+        self.assertEqual(padded_struct.GetByteSize(), 4)
 
     def testIsComposite(self):
         """Tests the IsComposite function."""

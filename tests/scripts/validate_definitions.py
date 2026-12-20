@@ -89,6 +89,18 @@ class DefinitionsValidatorTest(test_lib.BaseTestCase):
                 result = validator.CheckFile(format_error_file)
             self.assertFalse(result)
 
+            # Non-UTF-8 files should log a warning and return False.
+            binary_file = os.path.join(temp_dir, "binary.yaml")
+            with open(binary_file, "wb") as file_object:
+                file_object.write(b"\xff\xfe\x00\x01")
+
+            with (
+                contextlib.redirect_stdout(io.StringIO()),
+                self.assertLogs(level="WARNING"),
+            ):
+                result = validator.CheckFile(binary_file)
+            self.assertFalse(result)
+
             # Passing a directory to CheckFile should log a warning and return False.
             with (
                 contextlib.redirect_stdout(io.StringIO()),
