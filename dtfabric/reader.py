@@ -1,6 +1,7 @@
 """The data type definition reader objects."""
 
 import abc
+
 import yaml
 
 from dtfabric import data_types
@@ -147,9 +148,9 @@ class DataTypeDefinitionsReader:
               data type definition.
 
         Returns:
-          BooleanDataTypeDefinition: boolean data type definition.
+          BooleanDefinition: boolean data type definition.
         """
-        return self._ReadFixedSizeDataTypeDefinition(
+        definition_object = self._ReadFixedSizeDataTypeDefinition(
             definitions_registry,
             definition_values,
             data_types.BooleanDefinition,
@@ -158,6 +159,57 @@ class DataTypeDefinitionsReader:
             is_member=is_member,
             supported_size_values=(1, 2, 4),
         )
+
+        attributes = definition_values.get("attributes")
+        if attributes:
+            if "false_value" in attributes:
+                definition_object.false_value = attributes["false_value"]
+            if "true_value" in attributes:
+                definition_object.true_value = attributes["true_value"]
+
+        return definition_object
+
+    def _ReadByteOrderAttribute(
+        self, definition_values, definition_name, supported_attributes
+    ):
+        """Validates attributes and reads the byte_order attribute if present.
+
+        Args:
+          definition_values (dict[str, object]): definition values.
+          definition_name (str): name of the definition.
+          supported_attributes (set[str]): names of the supported attributes.
+
+        Returns:
+          str: byte-order value or None if attributes are not set.
+
+        Raises:
+          DefinitionReaderError: if attributes contain unsupported keys or an
+              unsupported byte-order value.
+        """
+        attributes = definition_values.get("attributes")
+        if not attributes:
+            return None
+
+        if not isinstance(attributes, dict):
+            raise errors.DefinitionReaderError(
+                definition_name, "invalid attributes, expected mapping"
+            )
+
+        unsupported_attributes = set(attributes.keys()).difference(supported_attributes)
+        if unsupported_attributes:
+            attributes_string = ", ".join(unsupported_attributes)
+            raise errors.DefinitionReaderError(
+                definition_name, f"unsupported attributes: {attributes_string:s}"
+            )
+
+        byte_order = attributes.get("byte_order", definitions.BYTE_ORDER_NATIVE)
+        if byte_order not in definitions.BYTE_ORDERS:
+            raise errors.DefinitionReaderError(
+                definition_name,
+                f"unsupported byte-order attribute: {byte_order!s}",
+            )
+
+        return byte_order
 
     def _ReadCharacterDataTypeDefinition(
         self, definitions_registry, definition_values, definition_name, is_member=False
@@ -214,7 +266,7 @@ class DataTypeDefinitionsReader:
         if value is None:
             raise errors.DefinitionReaderError(definition_name, "missing value")
 
-        definition_object = self._ReadSemanticDataTypeDefinition(
+        definition_object = self._ReadDataTypeDefinition(
             definitions_registry,
             definition_values,
             data_types.ConstantDefinition,
@@ -310,27 +362,25 @@ class DataTypeDefinitionsReader:
             definition_name,
             supported_definition_values,
         )
-        attributes = definition_values.get("attributes")
-        if attributes:
-            unsupported_attributes = set(attributes.keys()).difference(
-                self._SUPPORTED_ATTRIBUTES_STORAGE_DATA_TYPE
-            )
-            if unsupported_attributes:
-                attributes_string = ", ".join(unsupported_attributes)
-                raise errors.DefinitionReaderError(
-                    definition_name, (f"unsupported attributes: {attributes_string:s}")
-                )
-
-            byte_order = attributes.get("byte_order", definitions.BYTE_ORDER_NATIVE)
-            if byte_order not in definitions.BYTE_ORDERS:
-                raise errors.DefinitionReaderError(
-                    definition_name,
-                    (f"unsupported byte-order attribute: {byte_order!s}"),
-                )
-
+        byte_order = self._ReadByteOrderAttribute(
+            definition_values,
+            definition_name,
+            self._SUPPORTED_ATTRIBUTES_STORAGE_DATA_TYPE,
+        )
+        if byte_order is not None:
             definition_object.byte_order = byte_order
 
+        if not isinstance(members, list):
+            raise errors.DefinitionReaderError(
+                definition_name, "invalid members, expected list"
+            )
+
         for member in members:
+            if not isinstance(member, dict):
+                raise errors.DefinitionReaderError(
+                    definition_name, "invalid member, expected mapping"
+                )
+
             section = member.get("section")
             if section:
                 member_section_definition = data_types.MemberSectionDefinition(section)
@@ -349,71 +399,6 @@ class DataTypeDefinitionsReader:
                     raise errors.DefinitionReaderError(
                         definition_name, f"{exception!s}"
                     )
-
-        return definition_object
-
-    def _ReadEnumerationDataTypeDefinition(
-        self, definitions_registry, definition_values, definition_name, is_member=False
-    ):
-        """Reads an enumeration data type definition.
-
-        Args:
-          definitions_registry (DataTypeDefinitionsRegistry): data type definitions
-              registry.
-          definition_values (dict[str, object]): definition values.
-          definition_name (str): name of the definition.
-          is_member (Optional[bool]): True if the data type definition is a member
-              data type definition.
-
-        Returns:
-          EnumerationDataTypeDefinition: enumeration data type definition.
-
-        Raises:
-          DefinitionReaderError: if the definitions values are missing or if
-              the format is incorrect.
-        """
-        if is_member:
-            raise errors.DefinitionReaderError(
-                definition_name, ("data type not supported as member")
-            )
-
-        values = definition_values.get("values")
-        if not values:
-            raise errors.DefinitionReaderError(definition_name, "missing values")
-
-        definition_object = self._ReadSemanticDataTypeDefinition(
-            definitions_registry,
-            definition_values,
-            data_types.EnumerationDefinition,
-            definition_name,
-            self._SUPPORTED_DEFINITION_VALUES_ENUMERATION,
-        )
-
-        last_name = None
-        for enumeration_value in values:
-            aliases = enumeration_value.get("aliases")
-            description = enumeration_value.get("description")
-            name = enumeration_value.get("name")
-            number = enumeration_value.get("number")
-
-            if not name or number is None:
-                if last_name:
-                    error_location = f"after: {last_name:s}"
-                else:
-                    error_location = "at start"
-
-                raise errors.DefinitionReaderError(
-                    definition_name, (f"{error_location:s} missing name or number")
-                )
-
-            try:
-                definition_object.AddValue(
-                    name, number, aliases=aliases, description=description
-                )
-            except KeyError as exception:
-                raise errors.DefinitionReaderError(definition_name, f"{exception!s}")
-
-            last_name = name
 
         return definition_object
 
@@ -527,6 +512,81 @@ class DataTypeDefinitionsReader:
 
         return definition_object
 
+    def _ReadEnumerationDataTypeDefinition(
+        self, definitions_registry, definition_values, definition_name, is_member=False
+    ):
+        """Reads an enumeration data type definition.
+
+        Args:
+          definitions_registry (DataTypeDefinitionsRegistry): data type definitions
+              registry.
+          definition_values (dict[str, object]): definition values.
+          definition_name (str): name of the definition.
+          is_member (Optional[bool]): True if the data type definition is a member
+              data type definition.
+
+        Returns:
+          EnumerationDataTypeDefinition: enumeration data type definition.
+
+        Raises:
+          DefinitionReaderError: if the definitions values are missing or if
+              the format is incorrect.
+        """
+        if is_member:
+            raise errors.DefinitionReaderError(
+                definition_name, ("data type not supported as member")
+            )
+
+        values = definition_values.get("values")
+        if not values:
+            raise errors.DefinitionReaderError(definition_name, "missing values")
+
+        definition_object = self._ReadDataTypeDefinition(
+            definitions_registry,
+            definition_values,
+            data_types.EnumerationDefinition,
+            definition_name,
+            self._SUPPORTED_DEFINITION_VALUES_ENUMERATION,
+        )
+
+        if not isinstance(values, list):
+            raise errors.DefinitionReaderError(
+                definition_name, "invalid values, expected list"
+            )
+
+        last_name = None
+        for enumeration_value in values:
+            if not isinstance(enumeration_value, dict):
+                raise errors.DefinitionReaderError(
+                    definition_name, "invalid enumeration value, expected mapping"
+                )
+
+            aliases = enumeration_value.get("aliases")
+            description = enumeration_value.get("description")
+            name = enumeration_value.get("name")
+            number = enumeration_value.get("number")
+
+            if not name or number is None:
+                if last_name:
+                    error_location = f"after: {last_name:s}"
+                else:
+                    error_location = "at start"
+
+                raise errors.DefinitionReaderError(
+                    definition_name, (f"{error_location:s} missing name or number")
+                )
+
+            try:
+                definition_object.AddValue(
+                    name, number, aliases=aliases, description=description
+                )
+            except KeyError as exception:
+                raise errors.DefinitionReaderError(definition_name, f"{exception!s}")
+
+            last_name = name
+
+        return definition_object
+
     def _ReadFixedSizeDataTypeDefinition(
         self,
         definitions_registry,
@@ -575,18 +635,24 @@ class DataTypeDefinitionsReader:
         if attributes:
             size = attributes.get("size", default_size)
             if size != definitions.SIZE_NATIVE:
-                try:
-                    int(size)
-                except ValueError:
+                if isinstance(size, bool):
                     raise errors.DefinitionReaderError(
                         definition_name,
-                        f"unuspported size attribute: {size!s}",
+                        f"unsupported size attribute: {size!s}",
+                    )
+
+                try:
+                    size = int(size)
+                except (TypeError, ValueError):
+                    raise errors.DefinitionReaderError(
+                        definition_name,
+                        f"unsupported size attribute: {size!s}",
                     )
 
                 if supported_size_values and size not in supported_size_values:
                     raise errors.DefinitionReaderError(
                         definition_name,
-                        f"unuspported size value: {size!s}",
+                        f"unsupported size value: {size!s}",
                     )
 
             definition_object.size = size
@@ -645,7 +711,7 @@ class DataTypeDefinitionsReader:
                 definition_name, ("data type not supported as member")
             )
 
-        definition_object = self._ReadLayoutDataTypeDefinition(
+        definition_object = self._ReadDataTypeDefinition(
             definitions_registry,
             definition_values,
             data_types.FormatDefinition,
@@ -660,25 +726,10 @@ class DataTypeDefinitionsReader:
 
         definition_object.metadata = definition_values.get("metadata", {})
 
-        attributes = definition_values.get("attributes")
-        if attributes:
-            unsupported_attributes = set(attributes.keys()).difference(
-                self._SUPPORTED_ATTRIBUTES_FORMAT
-            )
-            if unsupported_attributes:
-                attributes_string = ", ".join(unsupported_attributes)
-                raise errors.DefinitionReaderError(
-                    definition_name,
-                    f"unsupported attributes: {attributes_string:s}",
-                )
-
-            byte_order = attributes.get("byte_order", definitions.BYTE_ORDER_NATIVE)
-            if byte_order not in definitions.BYTE_ORDERS:
-                raise errors.DefinitionReaderError(
-                    definition_name,
-                    f"unsupported byte-order attribute: {byte_order!s}",
-                )
-
+        byte_order = self._ReadByteOrderAttribute(
+            definition_values, definition_name, self._SUPPORTED_ATTRIBUTES_FORMAT
+        )
+        if byte_order is not None:
             definition_object.byte_order = byte_order
 
         return definition_object
@@ -703,8 +754,19 @@ class DataTypeDefinitionsReader:
           DefinitionReaderError: if the definitions values are missing or if
               the format is incorrect.
         """
+        if not isinstance(definition_values, list):
+            raise errors.DefinitionReaderError(
+                definition_name, "invalid layout, expected list"
+            )
+
         layout_elements = []
         for index, layout_element in enumerate(definition_values):
+            if not isinstance(layout_element, dict):
+                raise errors.DefinitionReaderError(
+                    definition_name,
+                    f"invalid layout element: {index:d} expected mapping",
+                )
+
             data_type = layout_element.get("data_type")
             offset = layout_element.get("offset")
 
@@ -773,40 +835,6 @@ class DataTypeDefinitionsReader:
             definition_object.format = format_attribute
 
         return definition_object
-
-    def _ReadLayoutDataTypeDefinition(
-        self,
-        definitions_registry,
-        definition_values,
-        data_type_definition_class,
-        definition_name,
-        supported_definition_values,
-    ):
-        """Reads a layout data type definition.
-
-        Args:
-          definitions_registry (DataTypeDefinitionsRegistry): data type definitions
-              registry.
-          definition_values (dict[str, object]): definition values.
-          data_type_definition_class (str): data type definition class.
-          definition_name (str): name of the definition.
-          supported_definition_values (set[str]): names of the supported definition
-              values.
-
-        Returns:
-          LayoutDataTypeDefinition: layout data type definition.
-
-        Raises:
-          DefinitionReaderError: if the definitions values are missing or if
-              the format is incorrect.
-        """
-        return self._ReadDataTypeDefinition(
-            definitions_registry,
-            definition_values,
-            data_type_definition_class,
-            definition_name,
-            supported_definition_values,
-        )
 
     def _ReadMemberDataTypeDefinitionMember(
         self,
@@ -932,7 +960,9 @@ class DataTypeDefinitionsReader:
                 definition_object = data_types.MemberDataTypeDefinition(
                     name,
                     data_type_definition,
+                    aliases=data_type_definition.aliases,
                     condition=condition,
+                    description=data_type_definition.description,
                     values=supported_values,
                 )
             else:
@@ -1010,62 +1040,34 @@ class DataTypeDefinitionsReader:
         )
 
         alignment_size = definition_values.get("alignment_size")
-        if not alignment_size:
+        if alignment_size is None or alignment_size == "":
             raise errors.DefinitionReaderError(
                 definition_name, ("missing alignment_size")
             )
 
-        try:
-            int(alignment_size)
-        except ValueError:
+        if isinstance(alignment_size, bool):
             raise errors.DefinitionReaderError(
                 definition_name,
-                (f"unuspported alignment size attribute: {alignment_size!s}"),
+                f"unsupported alignment size attribute: {alignment_size!s}",
+            )
+
+        try:
+            alignment_size = int(alignment_size)
+        except (TypeError, ValueError):
+            raise errors.DefinitionReaderError(
+                definition_name,
+                f"unsupported alignment size attribute: {alignment_size!s}",
             )
 
         if alignment_size not in (2, 4, 8, 16):
             raise errors.DefinitionReaderError(
                 definition_name,
-                (f"unuspported alignment size value: {alignment_size!s}"),
+                f"unsupported alignment size value: {alignment_size!s}",
             )
 
         definition_object.alignment_size = alignment_size
 
         return definition_object
-
-    def _ReadSemanticDataTypeDefinition(
-        self,
-        definitions_registry,
-        definition_values,
-        data_type_definition_class,
-        definition_name,
-        supported_definition_values,
-    ):
-        """Reads a semantic data type definition.
-
-        Args:
-          definitions_registry (DataTypeDefinitionsRegistry): data type definitions
-              registry.
-          definition_values (dict[str, object]): definition values.
-          data_type_definition_class (str): data type definition class.
-          definition_name (str): name of the definition.
-          supported_definition_values (set[str]): names of the supported definition
-              values.
-
-        Returns:
-          SemanticDataTypeDefinition: semantic data type definition.
-
-        Raises:
-          DefinitionReaderError: if the definitions values are missing or if
-              the format is incorrect.
-        """
-        return self._ReadDataTypeDefinition(
-            definitions_registry,
-            definition_values,
-            data_type_definition_class,
-            definition_name,
-            supported_definition_values,
-        )
 
     def _ReadSequenceDataTypeDefinition(
         self, definitions_registry, definition_values, definition_name, is_member=False
@@ -1149,24 +1151,10 @@ class DataTypeDefinitionsReader:
             supported_definition_values,
         )
 
-        attributes = definition_values.get("attributes")
-        if attributes:
-            unsupported_attributes = set(attributes.keys()).difference(
-                supported_attributes
-            )
-            if unsupported_attributes:
-                attributes_string = ", ".join(unsupported_attributes)
-                raise errors.DefinitionReaderError(
-                    definition_name, (f"unsupported attributes: {attributes_string:s}")
-                )
-
-            byte_order = attributes.get("byte_order", definitions.BYTE_ORDER_NATIVE)
-            if byte_order not in definitions.BYTE_ORDERS:
-                raise errors.DefinitionReaderError(
-                    definition_name,
-                    (f"unsupported byte-order attribute: {byte_order!s}"),
-                )
-
+        byte_order = self._ReadByteOrderAttribute(
+            definition_values, definition_name, supported_attributes
+        )
+        if byte_order is not None:
             definition_object.byte_order = byte_order
 
         return definition_object
@@ -1550,6 +1538,11 @@ class DataTypeDefinitionsFileReader(DataTypeDefinitionsReader):
         if not definition_values:
             raise errors.DefinitionReaderError(None, "missing definition values")
 
+        if not isinstance(definition_values, dict):
+            raise errors.DefinitionReaderError(
+                None, "invalid definition values, expected mapping"
+            )
+
         name = definition_values.get("name")
         if not name:
             raise errors.DefinitionReaderError(None, "missing name")
@@ -1593,16 +1586,7 @@ class DataTypeDefinitionsFileReader(DataTypeDefinitionsReader):
 
 
 class YAMLDataTypeDefinitionsFileReader(DataTypeDefinitionsFileReader):
-    """YAML data type definitions file reader.
-
-    Attributes:
-      dict[str, object]: metadata.
-    """
-
-    def __init__(self):
-        """Initializes a YAML data type definitions file reader."""
-        super().__init__()
-        self.metadata = {}
+    """YAML data type definitions file reader."""
 
     def _GetFormatErrorLocation(self, yaml_definition, last_definition_object):
         """Retrieves a format error location.
@@ -1665,6 +1649,6 @@ class YAMLDataTypeDefinitionsFileReader(DataTypeDefinitionsFileReader):
             exception_name = exception.name or "<NAMELESS>"
             raise errors.FormatError(f"in: {exception_name:s} {exception.message:s}")
 
-        except (yaml.reader.ReaderError, yaml.scanner.ScannerError) as exception:
+        except yaml.YAMLError as exception:
             error_location = self._GetFormatErrorLocation({}, last_definition_object)
             raise errors.FormatError(f"{error_location:s} {exception!s}")

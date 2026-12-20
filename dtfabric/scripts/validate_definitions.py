@@ -34,6 +34,8 @@ class DefinitionsValidator:
             glob_spec = os.path.join(path, "*")
 
         for definition_file in sorted(glob.glob(glob_spec)):
+            if not os.path.isfile(definition_file):
+                continue
             if not self.CheckFile(definition_file):
                 result = False
 
@@ -68,6 +70,9 @@ class DefinitionsValidator:
             logging.warning(
                 f"Unable to validate file: {path:s} with error: {exception!s}"
             )
+
+        except OSError as exception:
+            logging.warning(f"Unable to read file: {path:s} with error: {exception!s}")
 
         return result
 

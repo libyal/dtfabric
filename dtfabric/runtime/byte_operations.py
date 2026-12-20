@@ -14,11 +14,12 @@ class ByteStreamOperation:
     # pylint: disable=redundant-returns-doc
 
     @abc.abstractmethod
-    def ReadFrom(self, byte_stream):
+    def ReadFrom(self, byte_stream, byte_offset=0):
         """Read values from a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
+          byte_offset (Optional[int]): offset into the byte stream where to start.
 
         Returns:
           tuple[object, ...]: values copies from the byte stream.
@@ -61,11 +62,12 @@ class StructOperation(ByteStreamOperation):
         self._struct = struct_object
         self._struct_format_string = format_string
 
-    def ReadFrom(self, byte_stream):
+    def ReadFrom(self, byte_stream, byte_offset=0):
         """Read values from a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
+          byte_offset (Optional[int]): offset into the byte stream where to start.
 
         Returns:
           tuple[object, ...]: values copies from the byte stream.
@@ -74,7 +76,7 @@ class StructOperation(ByteStreamOperation):
           OSError: if byte stream cannot be read.
         """
         try:
-            return self._struct.unpack_from(byte_stream)
+            return self._struct.unpack_from(byte_stream, byte_offset)
         except (TypeError, struct.error) as exception:
             raise OSError(f"Unable to read byte stream with error: {exception!s}")
 

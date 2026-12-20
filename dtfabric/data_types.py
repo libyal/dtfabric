@@ -2,9 +2,6 @@
 
 import abc
 import collections
-import typing
-
-from typing import Dict, List, Optional, Union  # pylint: disable=unused-import
 
 from dtfabric import definitions
 
@@ -23,17 +20,11 @@ class DataTypeDefinition:
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    TYPE_INDICATOR: "Union[str, None]" = None
+    TYPE_INDICATOR = None
 
-    _IS_COMPOSITE: "bool" = False
+    _IS_COMPOSITE = False
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes a data type definition.
 
         Args:
@@ -43,20 +34,20 @@ class DataTypeDefinition:
           urls (Optional[list[str]]): URLs.
         """
         super().__init__()
-        self.aliases: "List[str]" = aliases or []
-        self.description: "Union[str, None]" = description
-        self.name: "str" = name
-        self.urls: "Union[List[str], None]" = urls
+        self.aliases = aliases or []
+        self.description = description
+        self.name = name
+        self.urls = urls
 
     @abc.abstractmethod
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
           int: data type size in bytes or None if size cannot be determined.
         """
 
-    def IsComposite(self) -> "bool":
+    def IsComposite(self):
         """Determines if the data type is composite.
 
         A composite data type consists of other data types.
@@ -78,13 +69,7 @@ class StorageDataTypeDefinition(DataTypeDefinition):
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes a storage data type definition.
 
         Args:
@@ -94,10 +79,10 @@ class StorageDataTypeDefinition(DataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.byte_order: "str" = definitions.BYTE_ORDER_NATIVE
+        self.byte_order = definitions.BYTE_ORDER_NATIVE
 
     @abc.abstractmethod
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -113,13 +98,7 @@ class FixedSizeDataTypeDefinition(StorageDataTypeDefinition):
       units (str): units of the size of the data type.
     """
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes a fixed-size data type definition.
 
         Args:
@@ -129,10 +108,10 @@ class FixedSizeDataTypeDefinition(StorageDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.size: "Union[int, str]" = definitions.SIZE_NATIVE
-        self.units: "str" = "bytes"
+        self.size = definitions.SIZE_NATIVE
+        self.units = "bytes"
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -141,7 +120,7 @@ class FixedSizeDataTypeDefinition(StorageDataTypeDefinition):
         if self.size == definitions.SIZE_NATIVE or self.units != "bytes":
             return None
 
-        return typing.cast("Union[int, None]", self.size)
+        return self.size
 
 
 class BooleanDefinition(FixedSizeDataTypeDefinition):
@@ -149,21 +128,14 @@ class BooleanDefinition(FixedSizeDataTypeDefinition):
 
     Attributes:
       false_value (int): value of False, None represents any value except that
-        defined by true_value.
+          defined by true_value.
       true_value (int): value of True, None represents any value except that
-        defined by false_value.
+          defined by false_value.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_BOOLEAN
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_BOOLEAN
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        false_value: "int" = 0,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, false_value=0, urls=None):
         """Initializes a boolean data type definition.
 
         Args:
@@ -174,20 +146,20 @@ class BooleanDefinition(FixedSizeDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.false_value: "Union[int, None]" = false_value
-        self.true_value: "Union[int, None]" = None
+        self.false_value = false_value
+        self.true_value = None
 
 
 class CharacterDefinition(FixedSizeDataTypeDefinition):
     """Character data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_CHARACTER
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_CHARACTER
 
 
 class FloatingPointDefinition(FixedSizeDataTypeDefinition):
     """Floating point data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_FLOATING_POINT
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_FLOATING_POINT
 
 
 class IntegerDefinition(FixedSizeDataTypeDefinition):
@@ -195,53 +167,31 @@ class IntegerDefinition(FixedSizeDataTypeDefinition):
 
     Attributes:
       format (str): format of the data type.
-      maximum_value (int): maximum allowed value of the integer data type.
-      minimum_value (int): minimum allowed value of the integer data type.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_INTEGER
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_INTEGER
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        maximum_value: "Optional[int]" = None,
-        minimum_value: "Optional[int]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes an integer data type definition.
 
         Args:
           name (str): name.
           aliases (Optional[list[str]]): aliases.
           description (Optional[str]): description.
-          maximum_value (Optional[int]): maximum allowed value of the integer
-              data type.
-          minimum_value (Optional[int]): minimum allowed value of the integer
-              data type.
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.format: "str" = definitions.FORMAT_SIGNED
-        self.maximum_value: "Union[int, None]" = maximum_value
-        self.minimum_value: "Union[int, None]" = minimum_value
+        self.format = definitions.FORMAT_SIGNED
 
 
 class UUIDDefinition(FixedSizeDataTypeDefinition):
     """UUID (or GUID) data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_UUID
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_UUID
 
-    _IS_COMPOSITE: "bool" = True
+    _IS_COMPOSITE = True
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes an UUID data type definition.
 
         Args:
@@ -251,7 +201,7 @@ class UUIDDefinition(FixedSizeDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.size: "Union[int, str]" = 16
+        self.size = 16
 
 
 class PaddingDefinition(StorageDataTypeDefinition):
@@ -265,16 +215,11 @@ class PaddingDefinition(StorageDataTypeDefinition):
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_PADDING
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_PADDING
 
     def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        alignment_size: "Optional[int]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+        self, name, aliases=None, alignment_size=None, description=None, urls=None
+    ):
         """Initializes a padding data type definition.
 
         Args:
@@ -285,9 +230,9 @@ class PaddingDefinition(StorageDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.alignment_size: "Union[int, None]" = alignment_size
+        self.alignment_size = alignment_size
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -301,12 +246,12 @@ class ElementSequenceDataTypeDefinition(StorageDataTypeDefinition):
 
     Attributes:
       byte_order (str): byte-order the data type.
-      elements_data_size (int): data size of the sequence elements.
-      elements_data_size_expression (str): expression to determine the data
-          size of the sequence elements.
       element_data_type (str): name of the sequence element data type.
       element_data_type_definition (DataTypeDefinition): sequence element
           data type definition.
+      elements_data_size (int): data size of the sequence elements.
+      elements_data_size_expression (str): expression to determine the data
+          size of the sequence elements.
       elements_terminator (bytes|int): element value that indicates the
           end-of-sequence.
       number_of_elements (int): number of sequence elements.
@@ -314,17 +259,17 @@ class ElementSequenceDataTypeDefinition(StorageDataTypeDefinition):
           of sequence elements.
     """
 
-    _IS_COMPOSITE: "bool" = True
+    _IS_COMPOSITE = True
 
     def __init__(
         self,
-        name: "str",
-        data_type_definition: "DataTypeDefinition",
-        aliases: "Optional[List[str]]" = None,
-        data_type: "Optional[str]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+        name,
+        data_type_definition,
+        aliases=None,
+        data_type=None,
+        description=None,
+        urls=None,
+    ):
         """Initializes a sequence data type definition.
 
         Args:
@@ -337,18 +282,18 @@ class ElementSequenceDataTypeDefinition(StorageDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.byte_order: "str" = getattr(
+        self.byte_order = getattr(
             data_type_definition, "byte_order", definitions.BYTE_ORDER_NATIVE
         )
-        self.elements_data_size: "Union[int, None]" = None
-        self.elements_data_size_expression: "Union[str, None]" = None
-        self.element_data_type: "Union[str, None]" = data_type
-        self.element_data_type_definition: "DataTypeDefinition" = data_type_definition
-        self.elements_terminator: "Union[str, None]" = None
-        self.number_of_elements: "Union[int, None]" = None
-        self.number_of_elements_expression: "Union[str, None]" = None
+        self.element_data_type = data_type
+        self.element_data_type_definition = data_type_definition
+        self.elements_data_size = None
+        self.elements_data_size_expression = None
+        self.elements_terminator = None
+        self.number_of_elements = None
+        self.number_of_elements_expression = None
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -373,13 +318,13 @@ class ElementSequenceDataTypeDefinition(StorageDataTypeDefinition):
 class SequenceDefinition(ElementSequenceDataTypeDefinition):
     """Sequence data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_SEQUENCE
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_SEQUENCE
 
 
 class StreamDefinition(ElementSequenceDataTypeDefinition):
     """Stream data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_STREAM
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_STREAM
 
 
 class StringDefinition(ElementSequenceDataTypeDefinition):
@@ -389,17 +334,17 @@ class StringDefinition(ElementSequenceDataTypeDefinition):
       encoding (str): string encoding.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_STRING
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_STRING
 
     def __init__(
         self,
-        name: "str",
-        data_type_definition: "DataTypeDefinition",
-        aliases: "Optional[List[str]]" = None,
-        data_type: "Optional[str]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+        name,
+        data_type_definition,
+        aliases=None,
+        data_type=None,
+        description=None,
+        urls=None,
+    ):
         """Initializes a string data type definition.
 
         Args:
@@ -419,7 +364,7 @@ class StringDefinition(ElementSequenceDataTypeDefinition):
             description=description,
             urls=urls,
         )
-        self.encoding: "str" = "ascii"
+        self.encoding = "ascii"
 
 
 class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
@@ -434,15 +379,9 @@ class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    _IS_COMPOSITE: "bool" = True
+    _IS_COMPOSITE = True
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes a data type definition.
 
         Args:
@@ -452,22 +391,16 @@ class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self._byte_size: "Union[int, None]" = None
-        self._members_by_name: "OrderedDict[str, DataTypeDefinition]" = (
-            collections.OrderedDict()
-        )
-        self.sections: "List[MemberSectionDefinition]" = []
+        self._byte_size = None
+        self._members_by_name = collections.OrderedDict()
+        self.sections = []
 
     @property
-    def members(self) -> "List[DataTypeDefinition]":
-        """Retrieves the member data type definitions.
-
-        Returns:
-          list[DataTypeDefinition]: member data type definitions.
-        """
+    def members(self):
+        """List[DataTypeDefinition]: member data type definitions."""
         return list(self._members_by_name.values())
 
-    def AddMemberDefinition(self, member_definition: "DataTypeDefinition") -> "None":
+    def AddMemberDefinition(self, member_definition):
         """Adds a member definition.
 
         Args:
@@ -486,9 +419,7 @@ class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
             section_definition = self.sections[-1]
             section_definition.members.append(member_definition)
 
-    def AddSectionDefinition(
-        self, section_definition: "MemberSectionDefinition"
-    ) -> "None":
+    def AddSectionDefinition(self, section_definition):
         """Adds a section definition.
 
         Args:
@@ -497,17 +428,15 @@ class DataTypeDefinitionWithMembers(StorageDataTypeDefinition):
         self.sections.append(section_definition)
 
     @abc.abstractmethod
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
           int: data type size in bytes or None if size cannot be determined.
         """
 
-    def GetMemberDefinitionByName(
-        self, name: "str"
-    ) -> "Union[int, DataTypeDefinition]":
-        """Retrieve a specific member definition.
+    def GetMemberDefinitionByName(self, name):
+        """Retrieves a specific member definition.
 
         Args:
           name (str): name of the member definition.
@@ -532,15 +461,15 @@ class MemberDataTypeDefinition(StorageDataTypeDefinition):
 
     def __init__(
         self,
-        name: "str",
-        data_type_definition: "DataTypeDefinition",
-        aliases: "Optional[List[str]]" = None,
-        condition: "Optional[str]" = None,
-        data_type: "Optional[str]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-        values: "Optional[List[Union[int, str]]]" = None,
-    ) -> "None":
+        name,
+        data_type_definition,
+        aliases=None,
+        condition=None,
+        data_type=None,
+        description=None,
+        urls=None,
+        values=None,
+    ):
         """Initializes a member data type definition.
 
         Args:
@@ -552,19 +481,18 @@ class MemberDataTypeDefinition(StorageDataTypeDefinition):
           data_type (Optional[str]): member data type.
           description (Optional[str]): description.
           urls (Optional[list[str]]): URLs.
-          values (Optional[list[int|str]]): supported values
-              defined.
+          values (Optional[list[int|str]]): supported values defined.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.byte_order: "str" = getattr(
+        self.byte_order = getattr(
             data_type_definition, "byte_order", definitions.BYTE_ORDER_NATIVE
         )
-        self.condition: "Union[str, None]" = condition
-        self.member_data_type: "Union[str, None]" = data_type
-        self.member_data_type_definition: "DataTypeDefinition" = data_type_definition
-        self.values: "Union[List[Union[int, str]], None]" = values
+        self.condition = condition
+        self.member_data_type = data_type
+        self.member_data_type_definition = data_type_definition
+        self.values = values
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -575,7 +503,7 @@ class MemberDataTypeDefinition(StorageDataTypeDefinition):
 
         return self.member_data_type_definition.GetByteSize()
 
-    def IsComposite(self) -> "bool":
+    def IsComposite(self):
         """Determines if the data type is composite.
 
         A composite data type consists of other data types.
@@ -593,28 +521,28 @@ class MemberSectionDefinition:
     """Member section definition.
 
     Attributes:
-      name (str): name of the section.
       members (list[DataTypeDefinition]): member data type definitions of
           the section.
+      name (str): name of the section.
     """
 
-    def __init__(self, name: "str") -> "None":
+    def __init__(self, name):
         """Initializes a member section definition.
 
         Args:
           name (str): name.
         """
         super().__init__()
-        self.name: "str" = name
-        self.members: "List[DataTypeDefinition]" = []
+        self.members = []
+        self.name = name
 
 
 class StructureDefinition(DataTypeDefinitionWithMembers):
     """Structure data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_STRUCTURE
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_STRUCTURE
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -647,9 +575,9 @@ class StructureDefinition(DataTypeDefinitionWithMembers):
 class UnionDefinition(DataTypeDefinitionWithMembers):
     """Union data type definition."""
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_UNION
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_UNION
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -675,7 +603,7 @@ class SemanticDataTypeDefinition(DataTypeDefinition):
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -691,16 +619,10 @@ class ConstantDefinition(SemanticDataTypeDefinition):
       value (int): constant value.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_CONSTANT
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_CONSTANT
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
-        """Initializes an enumeration data type definition.
+    def __init__(self, name, aliases=None, description=None, urls=None):
+        """Initializes a constant data type definition.
 
         Args:
           name (str): name.
@@ -709,7 +631,7 @@ class ConstantDefinition(SemanticDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.value: "Union[int, None]" = None
+        self.value = None
 
 
 class EnumerationValue:
@@ -722,13 +644,7 @@ class EnumerationValue:
       number (int): number.
     """
 
-    def __init__(
-        self,
-        name: "str",
-        number: "int",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-    ) -> "None":
+    def __init__(self, name, number, aliases=None, description=None):
         """Initializes an enumeration value.
 
         Args:
@@ -738,10 +654,10 @@ class EnumerationValue:
           description (Optional[str]): description.
         """
         super().__init__()
-        self.aliases: "List[str]" = aliases or []
-        self.description: "Union[str, None]" = description
-        self.name: "str" = name
-        self.number: "int" = number
+        self.aliases = aliases or []
+        self.description = description
+        self.name = name
+        self.number = number
 
 
 class EnumerationDefinition(SemanticDataTypeDefinition):
@@ -756,15 +672,9 @@ class EnumerationDefinition(SemanticDataTypeDefinition):
           number.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_ENUMERATION
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_ENUMERATION
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes an enumeration data type definition.
 
         Args:
@@ -774,18 +684,12 @@ class EnumerationDefinition(SemanticDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.values: "List[EnumerationValue]" = []
-        self.values_per_alias: "Dict[str, EnumerationValue]" = {}
-        self.values_per_name: "Dict[str, EnumerationValue]" = {}
-        self.values_per_number: "Dict[int, EnumerationValue]" = {}
+        self.values = []
+        self.values_per_alias = {}
+        self.values_per_name = {}
+        self.values_per_number = {}
 
-    def AddValue(
-        self,
-        name: "str",
-        number: "int",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-    ) -> "None":
+    def AddValue(self, name, number, aliases=None, description=None):
         """Adds an enumeration value.
 
         Args:
@@ -826,9 +730,9 @@ class LayoutDataTypeDefinition(DataTypeDefinition):
     # methods.
     # pylint: disable=redundant-returns-doc
 
-    _IS_COMPOSITE: "bool" = True
+    _IS_COMPOSITE = True
 
-    def GetByteSize(self) -> "Union[int, None]":
+    def GetByteSize(self):
         """Retrieves the byte size of the data type definition.
 
         Returns:
@@ -845,7 +749,7 @@ class LayoutElementDefinition:
       offset (int): offset of the layout element.
     """
 
-    def __init__(self, data_type: "str", offset: "Optional[int]" = None) -> "None":
+    def __init__(self, data_type, offset=None):
         """Initializes a layout element definition.
 
         Args:
@@ -853,27 +757,22 @@ class LayoutElementDefinition:
           offset (Optional[int]): offset of the layout element.
         """
         super().__init__()
-        self.data_type: "str" = data_type
-        self.offset: "Union[int, None]" = offset
+        self.data_type = data_type
+        self.offset = offset
 
 
 class FormatDefinition(LayoutDataTypeDefinition):
     """Data format definition.
 
     Attributes:
-      metadata (dict[str, object]): metadata.
+      byte_order (str): byte-order of the data format.
       layout (list[LayoutElementDefinition]): layout element definitions.
+      metadata (dict[str, object]): metadata.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_FORMAT
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_FORMAT
 
-    def __init__(
-        self,
-        name: "str",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+    def __init__(self, name, aliases=None, description=None, urls=None):
         """Initializes a format data type definition.
 
         Args:
@@ -883,29 +782,23 @@ class FormatDefinition(LayoutDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self.layout: "List[LayoutElementDefinition]" = []
-        self.metadata: "Dict[str, object]" = {}
+        self.byte_order = definitions.BYTE_ORDER_NATIVE
+        self.layout = []
+        self.metadata = {}
 
 
-class StructureFamilyDefinition(LayoutDataTypeDefinition):
-    """Structure family definition.
+class StructureCollectionDefinition(LayoutDataTypeDefinition):
+    """Layout definition that holds a base structure and named member structures.
 
     Attributes:
       base (DataTypeDefinition): base data type definition.
       members (list[DataTypeDefinition]): member data type definitions.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_STRUCTURE_FAMILY
-
     def __init__(
-        self,
-        name: "str",
-        base_definition: "StructureDefinition",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
-        """Initializes a structure family data type definition.
+        self, name, base_definition, aliases=None, description=None, urls=None
+    ):
+        """Initializes a structure collection definition.
 
         Args:
           name (str): name.
@@ -915,21 +808,15 @@ class StructureFamilyDefinition(LayoutDataTypeDefinition):
           urls (Optional[list[str]]): URLs.
         """
         super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self._members_by_name: "OrderedDict[str, DataTypeDefinition]" = (
-            collections.OrderedDict()
-        )
-        self.base: "Union[DataTypeDefinition, None]" = base_definition
+        self._members_by_name = collections.OrderedDict()
+        self.base = base_definition
 
     @property
-    def members(self) -> "List[DataTypeDefinition]":
-        """Retrieves the member data type definitions.
-
-        Returns:
-          list[DataTypeDefinition]: member data type definitions.
-        """
+    def members(self):
+        """List[DataTypeDefinition]: member data type definitions."""
         return list(self._members_by_name.values())
 
-    def AddMemberDefinition(self, member_definition: "StructureDefinition") -> "None":
+    def AddMemberDefinition(self, member_definition):
         """Adds a member definition.
 
         Args:
@@ -943,7 +830,13 @@ class StructureFamilyDefinition(LayoutDataTypeDefinition):
 
         self._members_by_name[member_definition.name] = member_definition
 
-    def SetBaseDefinition(self, base_definition: "StructureDefinition") -> "None":
+
+class StructureFamilyDefinition(StructureCollectionDefinition):
+    """Structure family definition."""
+
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_STRUCTURE_FAMILY
+
+    def SetBaseDefinition(self, base_definition):
         """Sets a base definition.
 
         Args:
@@ -952,7 +845,7 @@ class StructureFamilyDefinition(LayoutDataTypeDefinition):
         self.base = base_definition
 
 
-class StructureGroupDefinition(LayoutDataTypeDefinition):
+class StructureGroupDefinition(StructureCollectionDefinition):
     """Structure group definition.
 
     Attributes:
@@ -964,18 +857,18 @@ class StructureGroupDefinition(LayoutDataTypeDefinition):
       members (list[DataTypeDefinition]): member data type definitions.
     """
 
-    TYPE_INDICATOR: "Union[str, None]" = definitions.TYPE_INDICATOR_STRUCTURE_GROUP
+    TYPE_INDICATOR = definitions.TYPE_INDICATOR_STRUCTURE_GROUP
 
     def __init__(
         self,
-        name: "str",
-        base_definition: "StructureDefinition",
-        identifier: "str",
-        default_definition: "StructureDefinition",
-        aliases: "Optional[List[str]]" = None,
-        description: "Optional[str]" = None,
-        urls: "Optional[List[str]]" = None,
-    ) -> "None":
+        name,
+        base_definition,
+        identifier,
+        default_definition,
+        aliases=None,
+        description=None,
+        urls=None,
+    ):
         """Initializes a structure group data type definition.
 
         Args:
@@ -988,36 +881,15 @@ class StructureGroupDefinition(LayoutDataTypeDefinition):
           description (Optional[str]): description.
           urls (Optional[list[str]]): URLs.
         """
-        super().__init__(name, aliases=aliases, description=description, urls=urls)
-        self._members_by_name: "OrderedDict[str, DataTypeDefinition]" = (
-            collections.OrderedDict()
+        super().__init__(
+            name,
+            base_definition,
+            aliases=aliases,
+            description=description,
+            urls=urls,
         )
-        self.base: "Union[DataTypeDefinition, None]" = base_definition
-        self.byte_order: "str" = getattr(
+        self.byte_order = getattr(
             base_definition, "byte_order", definitions.BYTE_ORDER_NATIVE
         )
-        self.default: "Union[DataTypeDefinition, None]" = default_definition
-        self.identifier: "Union[str, None]" = identifier
-
-    @property
-    def members(self) -> "List[DataTypeDefinition]":
-        """Retrieves the member data type definitions.
-
-        Returns:
-          list[DataTypeDefinition]: member data type definitions.
-        """
-        return list(self._members_by_name.values())
-
-    def AddMemberDefinition(self, member_definition: "StructureDefinition") -> "None":
-        """Adds a member definition.
-
-        Args:
-          member_definition (StructureDefinition): member data type definition.
-
-        Raises:
-          KeyError: if a member with the name already exists.
-        """
-        if member_definition.name in self._members_by_name:
-            raise KeyError(f"Member: {member_definition.name:s} already set.")
-
-        self._members_by_name[member_definition.name] = member_definition
+        self.default = default_definition
+        self.identifier = identifier

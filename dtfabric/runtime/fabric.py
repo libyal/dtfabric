@@ -26,9 +26,7 @@ class DataTypeFabric(data_maps.DataTypeMapFactory):
 
         super().__init__(definitions_registry)
 
-    def GetDefinitionByName(
-        self, name: "str"
-    ) -> "Union[data_types.DataTypeDefinition, None]":
+    def GetDefinitionByName(self, name):
         """Retrieves a specific data type definition by name.
 
         Args:

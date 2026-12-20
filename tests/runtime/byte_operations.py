@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Tests for the byte stream operations."""
 
 import unittest
@@ -27,6 +28,11 @@ class StructOperationTest(test_lib.BaseTestCase):
         byte_stream_operation = byte_operations.StructOperation("<i")
 
         value = byte_stream_operation.ReadFrom(b"\x12\x34\x56\x78")
+        self.assertEqual(value, tuple([0x78563412]))
+
+        value = byte_stream_operation.ReadFrom(
+            b"\x00\x00\x12\x34\x56\x78", byte_offset=2
+        )
         self.assertEqual(value, tuple([0x78563412]))
 
         with self.assertRaises(OSError):

@@ -3,6 +3,8 @@
 import abc
 import ast
 import copy
+import operator
+import sys
 import uuid
 
 from dtfabric import data_types
@@ -11,6 +13,150 @@ from dtfabric import definitions
 from dtfabric import errors
 from dtfabric.runtime import byte_operations
 from dtfabric.runtime import runtime
+
+_AST_BINARY_OPERATORS = {
+    ast.Add: operator.add,
+    ast.BitAnd: operator.and_,
+    ast.BitOr: operator.or_,
+    ast.BitXor: operator.xor,
+    ast.Div: operator.truediv,
+    ast.FloorDiv: operator.floordiv,
+    ast.LShift: operator.lshift,
+    ast.Mod: operator.mod,
+    ast.Mult: operator.mul,
+    ast.RShift: operator.rshift,
+    ast.Sub: operator.sub,
+}
+
+_AST_COMPARE_OPERATORS = {
+    ast.Eq: operator.eq,
+    ast.Gt: operator.gt,
+    ast.GtE: operator.ge,
+    ast.In: lambda left, right: left in right,
+    ast.Lt: operator.lt,
+    ast.LtE: operator.le,
+    ast.NotEq: operator.ne,
+    ast.NotIn: lambda left, right: left not in right,
+}
+
+_AST_UNARY_OPERATORS = {
+    ast.Invert: operator.invert,
+    ast.Not: operator.not_,
+    ast.UAdd: operator.pos,
+    ast.USub: operator.neg,
+}
+
+
+def _EvaluateExpressionNode(node, namespace):
+    """Safely evaluates a restricted Python AST expression node.
+
+    Args:
+      node (ast.AST): AST node to evaluate.
+      namespace (dict[str, object]): variable bindings.
+
+    Returns:
+      object: evaluated result.
+
+    Raises:
+      NameError: if a referenced name is not in namespace.
+      ValueError: if the expression contains an unsupported node or attribute.
+    """
+    if isinstance(node, ast.Expression):
+        return _EvaluateExpressionNode(node.body, namespace)
+
+    if isinstance(node, ast.Constant):
+        return node.value
+
+    if isinstance(node, ast.Name):
+        if node.id.startswith("_"):
+            raise ValueError(f"Unsupported name: {node.id:s}")
+        if node.id not in namespace:
+            raise NameError(f"name '{node.id:s}' is not defined")
+        return namespace[node.id]
+
+    if isinstance(node, ast.Attribute):
+        if node.attr.startswith("_"):
+            raise ValueError(f"Unsupported attribute: {node.attr:s}")
+        value = _EvaluateExpressionNode(node.value, namespace)
+        return getattr(value, node.attr)
+
+    if isinstance(node, ast.UnaryOp):
+        unary_operator = _AST_UNARY_OPERATORS.get(type(node.op))
+        if unary_operator is None:
+            operator_name = type(node.op).__name__
+            raise ValueError(f"Unsupported unary operator: {operator_name:s}")
+        return unary_operator(_EvaluateExpressionNode(node.operand, namespace))
+
+    if isinstance(node, ast.BinOp):
+        binary_operator = _AST_BINARY_OPERATORS.get(type(node.op))
+        if binary_operator is None:
+            operator_name = type(node.op).__name__
+            raise ValueError(f"Unsupported binary operator: {operator_name:s}")
+        left_value = _EvaluateExpressionNode(node.left, namespace)
+        right_value = _EvaluateExpressionNode(node.right, namespace)
+        if isinstance(node.op, (ast.Mult, ast.LShift, ast.RShift)):
+            if (
+                not isinstance(left_value, (int, float))
+                or isinstance(left_value, bool)
+                or not isinstance(right_value, (int, float))
+                or isinstance(right_value, bool)
+            ):
+                operator_name = type(node.op).__name__
+                raise ValueError(f"Unsupported operand types for {operator_name:s}")
+            if isinstance(node.op, (ast.LShift, ast.RShift)) and (
+                right_value < 0 or right_value > 128
+            ):
+                raise ValueError(f"Shift count out of range: {right_value!s}")
+        return binary_operator(left_value, right_value)
+
+    if isinstance(node, ast.BoolOp):
+        if isinstance(node.op, ast.And):
+            result = True
+            for value_node in node.values:
+                result = _EvaluateExpressionNode(value_node, namespace)
+                if not result:
+                    return result
+            return result
+
+        if isinstance(node.op, ast.Or):
+            result = False
+            for value_node in node.values:
+                result = _EvaluateExpressionNode(value_node, namespace)
+                if result:
+                    return result
+            return result
+
+        operator_name = type(node.op).__name__
+        raise ValueError(f"Unsupported boolean operator: {operator_name:s}")
+
+    if isinstance(node, ast.Compare):
+        left_value = _EvaluateExpressionNode(node.left, namespace)
+        for comparator_op, comparator_node in zip(node.ops, node.comparators):
+            compare_operator = _AST_COMPARE_OPERATORS.get(type(comparator_op))
+            if compare_operator is None:
+                operator_name = type(comparator_op).__name__
+                raise ValueError(f"Unsupported comparison operator: {operator_name:s}")
+            right_value = _EvaluateExpressionNode(comparator_node, namespace)
+            if not compare_operator(left_value, right_value):
+                return False
+            left_value = right_value
+        return True
+
+    if isinstance(node, ast.IfExp):
+        if _EvaluateExpressionNode(node.test, namespace):
+            return _EvaluateExpressionNode(node.body, namespace)
+        return _EvaluateExpressionNode(node.orelse, namespace)
+
+    if isinstance(node, ast.Tuple):
+        return tuple(
+            _EvaluateExpressionNode(element, namespace) for element in node.elts
+        )
+
+    if isinstance(node, ast.List):
+        return [_EvaluateExpressionNode(element, namespace) for element in node.elts]
+
+    node_name = type(node).__name__
+    raise ValueError(f"Unsupported expression node: {node_name:s}")
 
 
 class DataTypeMapContext:
@@ -30,31 +176,11 @@ class DataTypeMapContext:
           values (dict[str, object]): values per name.
         """
         super().__init__()
+        self._chunk_byte_size = None
         self.byte_size = None
         self.requested_size = None
         self.state = {}
         self.values = values or {}
-
-
-class DataTypeMapSizeHint:
-    """Data type map size hint.
-
-    Attributes:
-      byte_size (int): byte size.
-      is_complete (bool): True if the size is the complete size of the data type.
-    """
-
-    def __init__(self, byte_size, is_complete=False):
-        """Initializes a data type map size hint.
-
-        Args:
-          byte_size (int): byte size.
-          is_complete (optional[bool]): True if the size is the complete size of
-              the data type.
-        """
-        super().__init__()
-        self.byte_size = byte_size
-        self.is_complete = is_complete
 
 
 class DataTypeMap:
@@ -80,6 +206,21 @@ class DataTypeMap:
         """str: name of the data type definition or None if not available."""
         return getattr(self._data_type_definition, "name", None)
 
+    @abc.abstractmethod
+    def FoldByteStream(self, mapped_value, **unused_kwargs):
+        """Folds the data type into a byte stream.
+
+        Args:
+          mapped_value (object): mapped value.
+
+        Returns:
+          bytes: byte stream.
+
+        Raises:
+          FoldingError: if the data type definition cannot be folded into
+              the byte stream.
+        """
+
     @decorators.deprecated
     def GetByteSize(self):
         """Retrieves the byte size of the data type map.
@@ -104,21 +245,6 @@ class DataTypeMap:
             return None
 
         return self._data_type_definition.GetByteSize()
-
-    @abc.abstractmethod
-    def FoldByteStream(self, mapped_value, **unused_kwargs):
-        """Folds the data type into a byte stream.
-
-        Args:
-          mapped_value (object): mapped value.
-
-        Returns:
-          bytes: byte stream.
-
-        Raises:
-          FoldingError: if the data type definition cannot be folded into
-              the byte stream.
-        """
 
     @abc.abstractmethod
     def MapByteStream(self, byte_stream, **unused_kwargs):
@@ -183,6 +309,21 @@ class StorageDataTypeMap(DataTypeMap):
         format_string = "".join([byte_order_string, format_string])
         return byte_operations.StructOperation(format_string)
 
+    @abc.abstractmethod
+    def FoldByteStream(self, mapped_value, **unused_kwargs):
+        """Folds the data type into a byte stream.
+
+        Args:
+          mapped_value (object): mapped value.
+
+        Returns:
+          bytes: byte stream.
+
+        Raises:
+          FoldingError: if the data type definition cannot be folded into
+              the byte stream.
+        """
+
     def GetStructByteOrderString(self):
         """Retrieves the Python struct format string.
 
@@ -203,21 +344,6 @@ class StorageDataTypeMap(DataTypeMap):
               cannot be determined.
         """
         return None
-
-    @abc.abstractmethod
-    def FoldByteStream(self, mapped_value, **unused_kwargs):
-        """Folds the data type into a byte stream.
-
-        Args:
-          mapped_value (object): mapped value.
-
-        Returns:
-          bytes: byte stream.
-
-        Raises:
-          FoldingError: if the data type definition cannot be folded into
-              the byte stream.
-        """
 
     @abc.abstractmethod
     def MapByteStream(self, byte_stream, **unused_kwargs):
@@ -300,6 +426,11 @@ class PrimitiveDataTypeMap(StorageDataTypeMap):
               the byte stream.
         """
         data_type_size = self._data_type_definition.GetByteSize()
+        if data_type_size is None:
+            raise errors.MappingError(
+                f"Unable to determine byte size of: {self._data_type_definition.name:s}"
+            )
+
         self._CheckByteStreamSize(byte_stream, byte_offset, data_type_size)
 
         if context:
@@ -307,7 +438,9 @@ class PrimitiveDataTypeMap(StorageDataTypeMap):
             context.requested_size = data_type_size
 
         try:
-            struct_tuple = self._operation.ReadFrom(byte_stream[byte_offset:])
+            struct_tuple = self._operation.ReadFrom(
+                byte_stream, byte_offset=byte_offset
+            )
             mapped_value = self.MapValue(*struct_tuple)
 
         except Exception as exception:
@@ -365,15 +498,6 @@ class BooleanMap(PrimitiveDataTypeMap):
 
         super().__init__(data_type_definition)
 
-    def GetStructFormatString(self):
-        """Retrieves the Python struct format string.
-
-        Returns:
-          str: format string as used by Python struct or None if format string
-              cannot be determined.
-        """
-        return self._FORMAT_STRINGS_UNSIGNED.get(self._data_type_definition.size, None)
-
     def FoldValue(self, value):
         """Folds the data type into a value.
 
@@ -393,6 +517,15 @@ class BooleanMap(PrimitiveDataTypeMap):
             return self._data_type_definition.true_value
 
         raise ValueError("No matching True and False values")
+
+    def GetStructFormatString(self):
+        """Retrieves the Python struct format string.
+
+        Returns:
+          str: format string as used by Python struct or None if format string
+              cannot be determined.
+        """
+        return self._FORMAT_STRINGS_UNSIGNED.get(self._data_type_definition.size, None)
 
     def MapValue(self, value):
         """Maps the data type on a value.
@@ -424,22 +557,13 @@ class BooleanMap(PrimitiveDataTypeMap):
 class CharacterMap(PrimitiveDataTypeMap):
     """Character data type map."""
 
-    # We use 'i' here instead of 'l' because 'l' behaves architecture dependent.
+    # We use 'I' here instead of 'L' because 'L' behaves architecture dependent.
 
     _FORMAT_STRINGS = {
-        1: "b",
-        2: "h",
-        4: "i",
+        1: "B",
+        2: "H",
+        4: "I",
     }
-
-    def GetStructFormatString(self):
-        """Retrieves the Python struct format string.
-
-        Returns:
-          str: format string as used by Python struct or None if format string
-              cannot be determined.
-        """
-        return self._FORMAT_STRINGS.get(self._data_type_definition.size, None)
 
     def FoldValue(self, value):
         """Folds the data type into a value.
@@ -454,6 +578,15 @@ class CharacterMap(PrimitiveDataTypeMap):
           ValueError: if the data type definition cannot be folded into the value.
         """
         return ord(value)
+
+    def GetStructFormatString(self):
+        """Retrieves the Python struct format string.
+
+        Returns:
+          str: format string as used by Python struct or None if format string
+              cannot be determined.
+        """
+        return self._FORMAT_STRINGS.get(self._data_type_definition.size, None)
 
     def MapValue(self, value):
         """Maps the data type on a value.
@@ -532,9 +665,24 @@ class UUIDMap(StorageDataTypeMap):
 
         Args:
           data_type_definition (DataTypeDefinition): data type definition.
+
+        Raises:
+          FormatError: if the byte-order is not supported.
         """
         super().__init__(data_type_definition)
-        self._byte_order = data_type_definition.byte_order
+        byte_order = data_type_definition.byte_order
+        if byte_order == definitions.BYTE_ORDER_NATIVE:
+            if sys.byteorder == "big":
+                byte_order = definitions.BYTE_ORDER_BIG_ENDIAN
+            else:
+                byte_order = definitions.BYTE_ORDER_LITTLE_ENDIAN
+        elif byte_order not in (
+            definitions.BYTE_ORDER_BIG_ENDIAN,
+            definitions.BYTE_ORDER_LITTLE_ENDIAN,
+        ):
+            raise errors.FormatError(f"Unsupported byte-order: {byte_order!s}")
+
+        self._byte_order = byte_order
 
     def FoldByteStream(self, mapped_value, **unused_kwargs):
         """Folds the data type into a byte stream.
@@ -581,6 +729,11 @@ class UUIDMap(StorageDataTypeMap):
               the byte stream.
         """
         data_type_size = self._data_type_definition.GetByteSize()
+        if data_type_size is None:
+            raise errors.MappingError(
+                f"Unable to determine byte size of: {self._data_type_definition.name:s}"
+            )
+
         self._CheckByteStreamSize(byte_stream, byte_offset, data_type_size)
 
         if context:
@@ -629,20 +782,24 @@ class ElementSequenceDataTypeMap(StorageDataTypeMap):
         self._GetElementDataTypeMap(data_type_definition)
 
         if data_type_definition.elements_data_size_expression:
-            expression_ast = ast.parse(
-                data_type_definition.elements_data_size_expression, mode="eval"
-            )
-            self._elements_data_size_expression = compile(
-                expression_ast, "<string>", mode="eval"
-            )
+            try:
+                self._elements_data_size_expression = ast.parse(
+                    data_type_definition.elements_data_size_expression, mode="eval"
+                )
+            except SyntaxError as exception:
+                raise errors.FormatError(
+                    f"Invalid elements data size expression with error: {exception!s}"
+                )
 
         if data_type_definition.number_of_elements_expression:
-            expression_ast = ast.parse(
-                data_type_definition.number_of_elements_expression, mode="eval"
-            )
-            self._number_of_elements_expression = compile(
-                expression_ast, "<string>", mode="eval"
-            )
+            try:
+                self._number_of_elements_expression = ast.parse(
+                    data_type_definition.number_of_elements_expression, mode="eval"
+                )
+            except SyntaxError as exception:
+                raise errors.FormatError(
+                    f"Invalid number of elements expression with error: {exception!s}"
+                )
 
     def _CalculateElementsDataSize(self, context):
         """Calculates the elements data size.
@@ -687,37 +844,12 @@ class ElementSequenceDataTypeMap(StorageDataTypeMap):
         Raises:
           MappingError: if the elements data size cannot be determined.
         """
-        elements_data_size = None
-        if self._data_type_definition.elements_data_size:
-            elements_data_size = self._data_type_definition.elements_data_size
-
-        elif self._elements_data_size_expression:
-            expression = self._elements_data_size_expression
-            namespace = {}
-            if context and context.values:
-                namespace.update(context.values)
-            # Make sure __builtins__ contains an empty dictionary.
-            namespace["__builtins__"] = {}
-
-            try:
-                # pylint: disable=eval-used
-                elements_data_size = eval(expression, namespace)
-            except Exception as exception:
-                raise errors.MappingError(
-                    f"Unable to determine elements data size with error: {exception!s}"
-                )
-
-        try:
-            invalid_value = elements_data_size is None or elements_data_size < 0
-        except TypeError:
-            invalid_value = True
-
-        if invalid_value:
-            raise errors.MappingError(
-                f"Invalid elements data size: {elements_data_size!s}"
-            )
-
-        return elements_data_size
+        return self._EvaluateSizeExpression(
+            self._data_type_definition.elements_data_size,
+            self._elements_data_size_expression,
+            context,
+            "elements data size",
+        )
 
     def _EvaluateNumberOfElements(self, context):
         """Evaluates number of elements.
@@ -731,35 +863,56 @@ class ElementSequenceDataTypeMap(StorageDataTypeMap):
         Raises:
           MappingError: if the number of elements cannot be determined.
         """
-        number_of_elements = None
-        if self._data_type_definition.number_of_elements:
-            number_of_elements = self._data_type_definition.number_of_elements
+        return self._EvaluateSizeExpression(
+            self._data_type_definition.number_of_elements,
+            self._number_of_elements_expression,
+            context,
+            "number of elements",
+        )
 
-        elif self._number_of_elements_expression:
-            expression = self._number_of_elements_expression
-            namespace = getattr(context, "values", {})
-            # Make sure __builtins__ contains an empty dictionary.
-            namespace["__builtins__"] = {}
+    def _EvaluateSizeExpression(
+        self, static_value, expression_ast, context, value_name
+    ):
+        """Evaluates a static or expression-based non-negative size value.
 
+        Args:
+          static_value (Optional[int]): static size value.
+          expression_ast (Optional[ast.Expression]): parsed expression AST.
+          context (Optional[DataTypeMapContext]): data type map context.
+          value_name (str): human-readable name for error messages.
+
+        Returns:
+          int: evaluated non-negative size value.
+
+        Raises:
+          MappingError: if the value cannot be determined or is invalid.
+        """
+        evaluated_value = None
+        if static_value:
+            evaluated_value = static_value
+
+        elif expression_ast is not None:
+            namespace = getattr(context, "values", None) or {}
             try:
-                # pylint: disable=eval-used
-                number_of_elements = eval(expression, namespace)
+                evaluated_value = _EvaluateExpressionNode(expression_ast, namespace)
             except Exception as exception:
                 raise errors.MappingError(
-                    f"Unable to determine number of elements with error: {exception!s}"
+                    f"Unable to determine {value_name:s} with error: {exception!s}"
                 )
 
         try:
-            invalid_value = number_of_elements is None or number_of_elements < 0
+            invalid_value = (
+                evaluated_value is None
+                or isinstance(evaluated_value, bool)
+                or evaluated_value < 0
+            )
         except TypeError:
             invalid_value = True
 
         if invalid_value:
-            raise errors.MappingError(
-                f"Invalid number of elements: {number_of_elements!s}"
-            )
+            raise errors.MappingError(f"Invalid {value_name:s}: {evaluated_value!s}")
 
-        return number_of_elements
+        return evaluated_value
 
     def _GetElementDataTypeDefinition(self, data_type_definition):
         """Retrieves the element data type definition.
@@ -998,7 +1151,10 @@ class SequenceMap(ElementSequenceDataTypeMap):
           FoldingError: if the data type definition cannot be folded into
               the byte stream.
         """
-        # TODO: implement.
+        raise errors.FoldingError(
+            f"Folding composite sequence: {self._data_type_definition.name:s} "
+            f"is not supported."
+        )
 
     def _CompositeMapByteStream(
         self,
@@ -1038,23 +1194,28 @@ class SequenceMap(ElementSequenceDataTypeMap):
             if element_byte_size is not None:
                 number_of_elements, _ = divmod(elements_data_size, element_byte_size)
             else:
-                elements_terminator = (
-                    self._element_data_type_definition.elements_terminator
+                elements_terminator = getattr(
+                    self._element_data_type_definition, "elements_terminator", None
                 )
-
-        elif self._HasElementsTerminator():
-            elements_terminator = self._data_type_definition.elements_terminator
 
         elif self._HasNumberOfElements():
             number_of_elements = self._EvaluateNumberOfElements(context)
 
-        if elements_terminator is None and number_of_elements is None:
+        if self._HasElementsTerminator():
+            elements_terminator = self._data_type_definition.elements_terminator
+
+        if (
+            elements_data_size is None
+            and elements_terminator is None
+            and number_of_elements is None
+        ):
             raise errors.MappingError(
                 "Unable to determine element terminator or number of elements"
             )
 
         context_state = getattr(context, "state", {})
 
+        initial_byte_offset = byte_offset
         elements_data_offset = context_state.get("elements_data_offset", 0)
         element_index = context_state.get("element_index", 0)
         element_value = None
@@ -1066,9 +1227,12 @@ class SequenceMap(ElementSequenceDataTypeMap):
 
         if context:
             context.byte_size = None
+            context._chunk_byte_size = None  # pylint: disable=protected-access
 
         try:
-            while byte_stream[byte_offset:]:
+            byte_stream_size = len(byte_stream)
+
+            while byte_offset < byte_stream_size:
                 if (
                     number_of_elements is not None
                     and element_index == number_of_elements
@@ -1081,6 +1245,7 @@ class SequenceMap(ElementSequenceDataTypeMap):
                 ):
                     break
 
+                subcontext._chunk_byte_size = None  # pylint: disable=protected-access
                 element_value = self._element_data_type_map.MapByteStream(
                     byte_stream,
                     byte_offset=byte_offset,
@@ -1088,7 +1253,13 @@ class SequenceMap(ElementSequenceDataTypeMap):
                     recursion_depth=recursion_depth + 1,
                 )
 
-                byte_offset += subcontext.byte_size
+                # pylint: disable=protected-access
+                chunk_size = (
+                    subcontext._chunk_byte_size
+                    if subcontext._chunk_byte_size is not None
+                    else subcontext.byte_size
+                )
+                byte_offset += chunk_size
                 elements_data_offset += subcontext.byte_size
                 element_index += 1
                 mapped_values.append(element_value)
@@ -1117,7 +1288,15 @@ class SequenceMap(ElementSequenceDataTypeMap):
         except Exception as exception:
             raise errors.MappingError(exception)
 
-        if number_of_elements is not None and element_index != number_of_elements:
+        found_terminator = (
+            elements_terminator is not None and element_value == elements_terminator
+        )
+
+        if (
+            number_of_elements is not None
+            and element_index != number_of_elements
+            and not found_terminator
+        ):
             context_state["context"] = subcontext
             context_state["element_index"] = element_index
             context_state["elements_data_offset"] = elements_data_offset
@@ -1134,11 +1313,29 @@ class SequenceMap(ElementSequenceDataTypeMap):
             )
 
         if (
+            elements_data_size is not None
+            and elements_data_offset < elements_data_size
+            and not found_terminator
+        ):
+            context_state["context"] = subcontext
+            context_state["element_index"] = element_index
+            context_state["elements_data_offset"] = elements_data_offset
+            context_state["elements_data_size"] = elements_data_size
+            context_state["mapped_values"] = mapped_values
+            context_state["number_of_elements"] = number_of_elements
+
+            raise errors.ByteStreamTooSmallError(
+                f"Unable to read: {self._data_type_definition.name:s} from byte "
+                f"stream at offset: {byte_offset:d} with error: missing elements data"
+            )
+
+        if (
             elements_terminator is not None
-            and element_value != elements_terminator
+            and not found_terminator
             and (
                 elements_data_size is None or elements_data_offset < elements_data_size
             )
+            and (number_of_elements is None or element_index < number_of_elements)
         ):
             context_state["context"] = subcontext
             context_state["element_index"] = element_index
@@ -1155,6 +1352,8 @@ class SequenceMap(ElementSequenceDataTypeMap):
 
         if context:
             context.byte_size = elements_data_offset
+            # pylint: disable=protected-access
+            context._chunk_byte_size = byte_offset - initial_byte_offset
             context.state = {}
 
         return tuple(mapped_values)
@@ -1173,7 +1372,10 @@ class SequenceMap(ElementSequenceDataTypeMap):
               the byte stream.
         """
         try:
-            return self._operation.WriteTo(mapped_value)
+            folded_values = tuple(
+                map(self._element_data_type_map.FoldValue, mapped_value)
+            )
+            return self._operation.WriteTo(folded_values)
 
         except Exception as exception:
             raise errors.FoldingError(
@@ -1202,6 +1404,10 @@ class SequenceMap(ElementSequenceDataTypeMap):
         context_state = getattr(context, "state", {})
 
         elements_data_size = self._data_type_definition.GetByteSize()
+        if elements_data_size is None:
+            raise errors.MappingError(
+                f"Unable to determine byte size of: {self._data_type_definition.name:s}"
+            )
 
         if context:
             context.byte_size = None
@@ -1222,7 +1428,9 @@ class SequenceMap(ElementSequenceDataTypeMap):
             )
 
         try:
-            struct_tuple = self._operation.ReadFrom(byte_stream[byte_offset:])
+            struct_tuple = self._operation.ReadFrom(
+                byte_stream, byte_offset=byte_offset
+            )
             mapped_values = map(self._element_data_type_map.MapValue, struct_tuple)
 
         except Exception as exception:
@@ -1311,11 +1519,104 @@ class StreamMap(ElementSequenceDataTypeMap):
               type definition.
         """
         super().__init__(data_type_definition)
-        self._fold_byte_stream = None
-        self._map_byte_stream = None
 
         if self._element_data_type_definition.IsComposite():
             raise errors.FormatError("Unsupported composite element data type")
+
+        self._elements_terminator = self._NormalizeElementsTerminator(
+            data_type_definition.elements_terminator
+        )
+
+    def _FindAlignedTerminator(
+        self, byte_stream, byte_offset, element_byte_size, elements_terminator
+    ):
+        """Finds an element-aligned terminator offset in a byte stream.
+
+        Args:
+          byte_stream (bytes): byte stream.
+          byte_offset (int): starting offset in the byte stream.
+          element_byte_size (int): alignment step in bytes.
+          elements_terminator (bytes): terminator byte sequence.
+
+        Returns:
+          int: offset of the terminator in byte_stream, or -1 if not found.
+        """
+        if isinstance(byte_stream, (bytes, bytearray)) and (
+            len(elements_terminator) == element_byte_size
+        ):
+            search_offset = byte_offset
+            while True:
+                terminator_offset = byte_stream.find(elements_terminator, search_offset)
+                if terminator_offset == -1:
+                    return -1
+
+                if (terminator_offset - byte_offset) % element_byte_size == 0:
+                    return terminator_offset
+
+                search_offset = terminator_offset + 1
+
+        byte_stream_size = len(byte_stream)
+        elements_data_offset = byte_offset
+        while elements_data_offset < byte_stream_size:
+            next_offset = elements_data_offset + element_byte_size
+            if byte_stream[elements_data_offset:next_offset] == elements_terminator:
+                return elements_data_offset
+            elements_data_offset = next_offset
+
+        return -1
+
+    def _NormalizeElementsTerminator(self, elements_terminator):
+        """Validates and converts elements_terminator into bytes.
+
+        Args:
+          elements_terminator (Optional[bytes|int]): raw terminator value.
+
+        Returns:
+          bytes: normalized terminator bytes or None if unset.
+
+        Raises:
+          FormatError: if the terminator is empty or cannot be converted to bytes.
+        """
+        if elements_terminator is None:
+            return None
+
+        if isinstance(elements_terminator, bytes):
+            if not elements_terminator:
+                raise errors.FormatError("Empty elements terminator")
+            return elements_terminator
+
+        if isinstance(elements_terminator, int) and not isinstance(
+            elements_terminator, bool
+        ):
+            element_byte_size = self._element_data_type_definition.GetByteSize()
+            if not element_byte_size:
+                raise errors.FormatError(
+                    "Unable to convert integer elements terminator without element size"
+                )
+
+            byte_order = self._element_data_type_definition.byte_order
+            if byte_order == definitions.BYTE_ORDER_BIG_ENDIAN:
+                endian = "big"
+            elif byte_order == definitions.BYTE_ORDER_LITTLE_ENDIAN:
+                endian = "little"
+            else:
+                endian = sys.byteorder
+
+            try:
+                return elements_terminator.to_bytes(
+                    element_byte_size,
+                    byteorder=endian,
+                    signed=elements_terminator < 0,
+                )
+            except OverflowError as exception:
+                raise errors.FormatError(
+                    f"Unsupported elements terminator value: {elements_terminator!s} "
+                    f"with error: {exception!s}"
+                )
+
+        raise errors.FormatError(
+            f"Unsupported elements terminator: {elements_terminator!r}"
+        )
 
     def FoldByteStream(self, mapped_value, context=None, **unused_kwargs):
         """Folds the data type into a byte stream.
@@ -1331,7 +1632,12 @@ class StreamMap(ElementSequenceDataTypeMap):
           FoldingError: if the data type definition cannot be folded into
               the byte stream.
         """
-        elements_data_size = self._CalculateElementsDataSize(context)
+        try:
+            elements_data_size = self._CalculateElementsDataSize(context)
+        except errors.MappingError as exception:
+            raise errors.FoldingError(
+                f"Unable to determine elements data size with error: {exception!s}"
+            )
         if elements_data_size is not None:
             if elements_data_size != len(mapped_value):
                 raise errors.FoldingError(
@@ -1342,7 +1648,7 @@ class StreamMap(ElementSequenceDataTypeMap):
             raise errors.FoldingError("Unable to determine elements data size")
 
         else:
-            elements_terminator = self._data_type_definition.elements_terminator
+            elements_terminator = self._elements_terminator
             elements_terminator_size = len(elements_terminator)
             if mapped_value[-elements_terminator_size:] != elements_terminator:
                 mapped_value = b"".join([mapped_value, elements_terminator])
@@ -1408,34 +1714,34 @@ class StreamMap(ElementSequenceDataTypeMap):
             )
 
         else:
+            try:
+                byte_stream_size = len(byte_stream)
+            except Exception as exception:
+                raise errors.MappingError(exception)
+
             element_byte_size = self._element_data_type_definition.GetByteSize()
-            elements_data_offset = byte_offset
-            next_elements_data_offset = elements_data_offset + element_byte_size
-
-            elements_terminator = self._data_type_definition.elements_terminator
-            element_value = byte_stream[elements_data_offset:next_elements_data_offset]
-
-            while byte_stream[elements_data_offset:]:
-                elements_data_offset = next_elements_data_offset
-                if element_value == elements_terminator:
-                    elements_data_size = elements_data_offset - byte_offset
-                    break
-
-                next_elements_data_offset += element_byte_size
-                element_value = byte_stream[
-                    elements_data_offset:next_elements_data_offset
-                ]
-
-            if element_value != elements_terminator:
-                context_state["elements_data_offset"] = (
-                    elements_data_offset - byte_offset
+            if not element_byte_size:
+                raise errors.MappingError(
+                    f"Unable to determine element byte size of: "
+                    f"{self._data_type_definition.name:s}"
                 )
+
+            terminator_offset = self._FindAlignedTerminator(
+                byte_stream,
+                byte_offset,
+                element_byte_size,
+                self._elements_terminator,
+            )
+            if terminator_offset == -1:
+                context_state["elements_data_offset"] = byte_stream_size - byte_offset
 
                 raise errors.ByteStreamTooSmallError(
                     f"Unable to read: {self._data_type_definition.name:s} from byte "
                     f"stream at offset: {byte_offset:d} with error: unable to find "
                     f"elements terminator"
                 )
+
+            elements_data_size = terminator_offset - byte_offset + element_byte_size
 
         if context:
             context.byte_size = elements_data_size
@@ -1519,13 +1825,22 @@ class PaddingMap(DataTypeMap):
         """
         return None
 
-    def MapByteStream(self, byte_stream, byte_offset=0, context=None, **unused_kwargs):
+    def MapByteStream(
+        self,
+        byte_stream,
+        byte_offset=0,
+        context=None,
+        structure_offset=None,
+        **unused_kwargs,
+    ):
         """Maps the data type on a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
           byte_offset (Optional[int]): offset into the byte stream where to start.
           context (Optional[DataTypeMapContext]): data type map context.
+          structure_offset (Optional[int]): offset relative to the start of the
+              enclosing structure. Defaults to byte_offset if not set.
 
         Returns:
           object: mapped value.
@@ -1533,7 +1848,8 @@ class PaddingMap(DataTypeMap):
         Raises:
           ByteStreamTooSmallError: if the byte stream is too small.
         """
-        padding_size = self._CalculatePaddingSize(byte_offset)
+        alignment_offset = byte_offset if structure_offset is None else structure_offset
+        padding_size = self._CalculatePaddingSize(alignment_offset)
 
         if context:
             context.byte_size = None
@@ -1621,20 +1937,14 @@ class StringMap(StreamMap):
         if self._HasElementsTerminator():
             # Remove the elements terminator and any trailing data from
             # the byte stream.
-            elements_terminator = self._data_type_definition.elements_terminator
-            elements_terminator_size = len(elements_terminator)
-
-            byte_offset = 0
-            byte_stream_size = len(byte_stream)
-
-            while byte_offset < byte_stream_size:
-                end_offset = byte_offset + elements_terminator_size
-                if byte_stream[byte_offset:end_offset] == elements_terminator:
-                    break
-
-                byte_offset += elements_terminator_size
-
-            byte_stream = byte_stream[:byte_offset]
+            terminator_offset = self._FindAlignedTerminator(
+                byte_stream,
+                0,
+                len(self._elements_terminator),
+                self._elements_terminator,
+            )
+            if terminator_offset != -1:
+                byte_stream = byte_stream[:terminator_offset]
 
         try:
             return byte_stream.decode(self._data_type_definition.encoding)
@@ -1657,6 +1967,7 @@ class StructureMap(StorageDataTypeMap):
         """
         super().__init__(data_type_definition)
         self._attribute_names = None
+        self._condition_expressions = {}
         self._data_type_maps = None
         self._fold_byte_stream = None
         self._format_string = None
@@ -1697,27 +2008,19 @@ class StructureMap(StorageDataTypeMap):
         if not members:
             raise errors.FormatError("Invalid data type definition missing members")
 
-        supports_linear_map = True
-        last_member_byte_order = data_type_definition.byte_order
-
         for member_definition in members:
             if member_definition.IsComposite() or isinstance(
                 member_definition, data_types.PaddingDefinition
             ):
-                supports_linear_map = False
-                break
+                return False
 
-            if (
-                last_member_byte_order != definitions.BYTE_ORDER_NATIVE
-                and member_definition.byte_order != definitions.BYTE_ORDER_NATIVE
-                and last_member_byte_order != member_definition.byte_order
+            if member_definition.byte_order not in (
+                definitions.BYTE_ORDER_NATIVE,
+                data_type_definition.byte_order,
             ):
-                supports_linear_map = False
-                break
+                return False
 
-            last_member_byte_order = member_definition.byte_order
-
-        return supports_linear_map
+        return True
 
     def _CompositeFoldByteStream(self, mapped_value, context=None, **unused_kwargs):
         """Folds the data type into a byte stream.
@@ -1808,24 +2111,26 @@ class StructureMap(StorageDataTypeMap):
 
         if context:
             context.byte_size = None
+            context._chunk_byte_size = None  # pylint: disable=protected-access
 
-        members_data_size = 0
+        initial_byte_offset = byte_offset
+        members_data_size = context_state.get("members_data_size", 0)
 
         for attribute_index in range(attribute_index, self._number_of_attributes):
             attribute_name = self._attribute_names[attribute_index]
             data_type_map = self._data_type_maps[attribute_index]
             member_definition = self._data_type_definition.members[attribute_index]
 
-            # TODO: pre-compile condition
             condition = getattr(member_definition, "condition", None)
             if condition:
-                namespace = dict(subcontext.values)
-                # Make sure __builtins__ contains an empty dictionary.
-                namespace["__builtins__"] = {}
-
                 try:
-                    # pylint: disable=eval-used
-                    condition_result = eval(condition, namespace)
+                    condition_ast = self._condition_expressions.get(condition)
+                    if condition_ast is None:
+                        condition_ast = ast.parse(condition, mode="eval")
+                        self._condition_expressions[condition] = condition_ast
+                    condition_result = _EvaluateExpressionNode(
+                        condition_ast, subcontext.values
+                    )
                 except Exception as exception:
                     raise errors.MappingError(
                         f"Unable to evaluate condition with error: {exception!s}"
@@ -1840,11 +2145,13 @@ class StructureMap(StorageDataTypeMap):
                     continue
 
             try:
+                subcontext._chunk_byte_size = None  # pylint: disable=protected-access
                 value = data_type_map.MapByteStream(
                     byte_stream,
                     byte_offset=byte_offset,
                     context=subcontext,
                     recursion_depth=recursion_depth + 1,
+                    structure_offset=members_data_size,
                 )
                 setattr(mapped_values, attribute_name, value)
 
@@ -1865,17 +2172,15 @@ class StructureMap(StorageDataTypeMap):
             except Exception as exception:
                 raise errors.MappingError(exception)
 
-            supported_values = getattr(member_definition, "values", None)
-            if supported_values and value not in supported_values:
-                supported_values_string = ", ".join(
-                    [f"{value!s}" for value in supported_values]
-                )
-                raise errors.MappingError(
-                    f"Value: {value!s} not in supported values: "
-                    f"{supported_values_string:s}"
-                )
+            self._ValidateMemberValue(member_definition, value)
 
-            byte_offset += subcontext.byte_size
+            # pylint: disable=protected-access
+            chunk_size = (
+                subcontext._chunk_byte_size
+                if subcontext._chunk_byte_size is not None
+                else subcontext.byte_size
+            )
+            byte_offset += chunk_size
             members_data_size += subcontext.byte_size
 
         if attribute_index != (self._number_of_attributes - 1):
@@ -1892,6 +2197,8 @@ class StructureMap(StorageDataTypeMap):
 
         if context:
             context.byte_size = members_data_size
+            # pylint: disable=protected-access
+            context._chunk_byte_size = byte_offset - initial_byte_offset
             context.state = {}
 
         return mapped_values
@@ -1918,7 +2225,6 @@ class StructureMap(StorageDataTypeMap):
         self._number_of_attributes = 0
 
         data_type_map_cache = {}
-        members_data_size = 0
         for member_definition in members:
             member_name = member_definition.name
 
@@ -1944,12 +2250,6 @@ class StructureMap(StorageDataTypeMap):
                 data_type_map_cache[member_definition.name] = data_type_map
 
             data_type_map = data_type_map_cache[member_definition.name]
-            if members_data_size is not None:
-                byte_size = member_definition.GetByteSize()
-                if byte_size is None:
-                    members_data_size = None
-                else:
-                    members_data_size += byte_size
 
             self._attribute_names.append(member_name)
             self._data_type_maps.append(data_type_map)
@@ -1969,13 +2269,14 @@ class StructureMap(StorageDataTypeMap):
               the byte stream.
         """
         try:
-            attribute_values = [
-                getattr(mapped_value, attribute_name, None)
-                for attribute_name in self._attribute_names
-            ]
-            attribute_values = [
-                value for value in attribute_values if value is not None
-            ]
+            attribute_values = []
+            for attribute_index, attribute_name in enumerate(self._attribute_names):
+                value = getattr(mapped_value, attribute_name, None)
+                if value is not None:
+                    data_type_map = self._data_type_maps[attribute_index]
+                    value = data_type_map.FoldValue(value)
+                    attribute_values.append(value)
+
             return self._operation.WriteTo(tuple(attribute_values))
 
         except Exception as exception:
@@ -2003,6 +2304,10 @@ class StructureMap(StorageDataTypeMap):
               the byte stream.
         """
         members_data_size = self._data_type_definition.GetByteSize()
+        if members_data_size is None:
+            raise errors.MappingError(
+                f"Unable to determine byte size of: {self._data_type_definition.name:s}"
+            )
 
         context_state = getattr(context, "state", {})
 
@@ -2026,7 +2331,9 @@ class StructureMap(StorageDataTypeMap):
             )
 
         try:
-            struct_tuple = self._operation.ReadFrom(byte_stream[byte_offset:])
+            struct_tuple = self._operation.ReadFrom(
+                byte_stream, byte_offset=byte_offset
+            )
             struct_values = []
             for attribute_index, value in enumerate(struct_tuple):
                 data_type_map = self._data_type_maps[attribute_index]
@@ -2034,15 +2341,7 @@ class StructureMap(StorageDataTypeMap):
 
                 value = data_type_map.MapValue(value)
 
-                supported_values = getattr(member_definition, "values", None)
-                if supported_values and value not in supported_values:
-                    supported_values_string = ", ".join(
-                        [f"{value!s}" for value in supported_values]
-                    )
-                    raise errors.MappingError(
-                        f"Value: {value!s} not in supported values: "
-                        f"{supported_values_string:s}"
-                    )
+                self._ValidateMemberValue(member_definition, value)
 
                 struct_values.append(value)
 
@@ -2059,6 +2358,25 @@ class StructureMap(StorageDataTypeMap):
             context.state = {}
 
         return mapped_value
+
+    def _ValidateMemberValue(self, member_definition, value):
+        """Validates a mapped member value against its allowed values.
+
+        Args:
+          member_definition (DataTypeDefinition): member data type definition.
+          value (object): mapped member value.
+
+        Raises:
+          MappingError: if the value is not in the member's supported values.
+        """
+        supported_values = getattr(member_definition, "values", None)
+        if supported_values and value not in supported_values:
+            supported_values_string = ", ".join(
+                [f"{supported_value!s}" for supported_value in supported_values]
+            )
+            raise errors.MappingError(
+                f"Value: {value!s} not in supported values: {supported_values_string:s}"
+            )
 
     def CreateStructureValues(self, *args, **kwargs):
         """Creates a structure values object.
@@ -2108,6 +2426,8 @@ class StructureMap(StorageDataTypeMap):
         if not subcontext:
             subcontext_values = {type(mapped_values).__name__: mapped_values}
             subcontext = DataTypeMapContext(values=subcontext_values)
+        else:
+            subcontext_values = subcontext.values
 
         size_hint = context_state.get("members_data_size", 0)
         for attribute_index in range(attribute_index, self._number_of_attributes):
@@ -2122,8 +2442,9 @@ class StructureMap(StorageDataTypeMap):
             size_hint += attribute_size_hint
 
             # A new subcontext is created to prevent the current state affecting
-            # the size hint calculation of subsequent attributes.
-            subcontext = DataTypeMapContext()
+            # the size hint calculation of subsequent attributes, while keeping
+            # evaluated structure values available.
+            subcontext = DataTypeMapContext(values=subcontext_values)
 
         return size_hint
 
@@ -2373,6 +2694,10 @@ class StructureGroupMap(LayoutDataTypeMap):
                     f"{group_member_definition.name:s}"
                 )
 
+            data_type_map = DataTypeMapFactory.CreateDataTypeMapByType(
+                group_member_definition
+            )
+
             for value in struct_member_definition.values:
                 if value in self._data_type_maps:
                     raise errors.FormatError(
@@ -2381,9 +2706,6 @@ class StructureGroupMap(LayoutDataTypeMap):
                         f"{group_member_definition.name:s}"
                     )
 
-                data_type_map = DataTypeMapFactory.CreateDataTypeMapByType(
-                    group_member_definition
-                )
                 self._data_type_maps[value] = data_type_map
 
     @decorators.deprecated
@@ -2419,7 +2741,11 @@ class StructureGroupMap(LayoutDataTypeMap):
         if not subcontext:
             subcontext = DataTypeMapContext()
 
-        member_data_type_map = self._data_type_maps.get(member_identifier)
+        member_data_type_map = None
+        if member_identifier is not None:
+            member_data_type_map = self._data_type_maps.get(
+                member_identifier, self._default_data_type_map
+            )
         if member_data_type_map:
             return member_data_type_map.GetSizeHint(context=subcontext, **kwargs)
 
