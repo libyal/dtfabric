@@ -1,5 +1,6 @@
 """The data type definitions registry."""
 
+
 class DataTypeDefinitionsRegistry:
     """Data type definitions registry."""
 

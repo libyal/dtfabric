@@ -19,6 +19,8 @@ class DependencyDefinition:
           not supported.
       name (str): name of (the Python module that provides) the dependency.
       pypi_name (str): name of the PyPI package that provides the dependency.
+      python2_only (bool): True if the dependency is only supported by Python 2.
+      python3_only (bool): True if the dependency is only supported by Python 3.
       rpm_name (str): name of the rpm package that provides the dependency.
       skip_check (bool): True if the dependency should be skipped by the
           CheckDependencies or CheckTestDependencies methods of DependencyHelper.
@@ -41,6 +43,8 @@ class DependencyDefinition:
         self.minimum_version = None
         self.name = name
         self.pypi_name = None
+        self.python2_only = False
+        self.python3_only = False
         self.rpm_name = None
         self.skip_check = None
         self.skip_requires = None
@@ -50,14 +54,6 @@ class DependencyDefinition:
 class DependencyDefinitionReader:
     """Dependency definition reader."""
 
-    _BOOLEAN_VALUE_NAMES = frozenset(
-        [
-            "is_optional",
-            "skip_check",
-            "skip_requires",
-        ]
-    )
-
     _VALUE_NAMES = frozenset(
         [
             "dpkg_name",
@@ -66,6 +62,8 @@ class DependencyDefinitionReader:
             "maximum_version",
             "minimum_version",
             "pypi_name",
+            "python2_only",
+            "python3_only",
             "rpm_name",
             "skip_check",
             "skip_requires",
@@ -85,8 +83,6 @@ class DependencyDefinitionReader:
           object: configuration value or None if the value does not exists.
         """
         try:
-            if value_name in self._BOOLEAN_VALUE_NAMES:
-                return config_parser.getboolean(section_name, value_name)
             return config_parser.get(section_name, value_name)
         except configparser.NoOptionError:
             return None
@@ -222,12 +218,7 @@ class DependencyHelper:
         # A string compare of both version strings will yield an incorrect result.
 
         # Strip any semantic suffixes such as a1, b1, pre, post, rc, dev.
-        version_matches = self._VERSION_NUMBERS_REGEX.findall(module_version)
-        if not version_matches:
-            return False, (
-                f"unable to parse module version: {module_name:s} {module_version:s}"
-            )
-        module_version = version_matches[0]
+        module_version = self._VERSION_NUMBERS_REGEX.findall(module_version)[0]
 
         if module_version[-1] == ".":
             module_version = module_version[:-1]
