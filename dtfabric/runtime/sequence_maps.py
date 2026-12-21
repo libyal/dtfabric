@@ -5,6 +5,7 @@ import copy
 import struct
 import sys
 
+from dtfabric import data_types
 from dtfabric import definitions
 from dtfabric import errors
 from dtfabric.runtime import byte_operations
@@ -422,6 +423,28 @@ class SequenceMap(ElementSequenceDataTypeMap):
         # pylint: disable=invalid-name
         self.FoldByteStream = self._fold_byte_stream
         self.MapByteStream = self._map_byte_stream
+
+    def _GetByteStreamOperation(self):
+        """Retrieves the byte stream operation.
+
+        Returns:
+          ByteStreamOperation: byte stream operation or None if undetermined.
+        """
+        element_definition = self._element_data_type_definition
+        if isinstance(
+            element_definition, data_types.IntegerDefinition
+        ) and element_definition.size in (3, 6):
+            data_size = self._byte_size
+            if not data_size:
+                return None
+            number_of_values, _ = divmod(data_size, element_definition.size)
+            return byte_operations.IntegerOperation(
+                element_definition.size,
+                self.GetStructByteOrderString(),
+                element_definition.format != definitions.FORMAT_UNSIGNED,
+                number_of_values=number_of_values,
+            )
+        return super()._GetByteStreamOperation()
 
     def _CompositeFoldByteStream(self, mapped_value, byte_offset=0, **unused_kwargs):
         """Folds the data type into a byte stream.

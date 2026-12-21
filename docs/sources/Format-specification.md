@@ -162,7 +162,7 @@ Attribute name | Attribute type | Required | Description
 --- | --- | --- | ---
 format | string | No | Signed or unsigned <br> The default is signed
 
-Currently supported size attribute values are: 1, 2, 4 and 8 bytes.
+Currently supported size attribute values are: 1, 2, 3, 4, 6 and 8 bytes.
 
 #### UUID (or GUID)
 

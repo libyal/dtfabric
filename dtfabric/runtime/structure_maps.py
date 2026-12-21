@@ -138,7 +138,7 @@ class StructureMap(StorageDataTypeMap):
             ):
                 return False
 
-        return True
+        return self.GetStructFormatString() is not None
 
     def _CompositeFoldByteStream(self, mapped_value, context=None, **unused_kwargs):
         """Folds the data type into a byte stream.

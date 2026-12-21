@@ -551,6 +551,20 @@ class IntegerMap(PrimitiveDataTypeMap):
         8: "Q",
     }
 
+    def _GetByteStreamOperation(self):
+        """Retrieves the byte stream operation.
+
+        Returns:
+          ByteStreamOperation: byte stream operation or None if undetermined.
+        """
+        if self._data_type_definition.size in (3, 6):
+            return byte_operations.IntegerOperation(
+                self._data_type_definition.size,
+                self.GetStructByteOrderString(),
+                self._data_type_definition.format != definitions.FORMAT_UNSIGNED,
+            )
+        return super()._GetByteStreamOperation()
+
     def GetStructFormatString(self):
         """Retrieves the Python struct format string.
 
