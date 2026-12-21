@@ -1,10 +1,6 @@
 """Run-time objects."""
 
-try:
-    import __builtin__ as builtins
-except ImportError:
-    import builtins
-
+import dataclasses
 import keyword
 import sys
 
@@ -14,23 +10,6 @@ from dtfabric import definitions
 
 class StructureValuesClassFactory:
     """Structure values class factory."""
-
-    _CLASS_TEMPLATE = "\n".join(
-        [
-            "class {type_name:s}(object):",
-            '  """{type_description:s}.',
-            "",
-            "  Attributes:",
-            "{class_attributes_description:s}",
-            '  """',
-            "",
-            "  def __init__(self, {init_arguments:s}):",
-            '    """Initializes an instance of {type_name:s}."""',
-            "    super().__init__()",
-            "{instance_attributes:s}",
-            "",
-        ]
-    )
 
     _PYTHON_NATIVE_TYPES = {
         definitions.TYPE_INDICATOR_BOOLEAN: "bool",
@@ -43,14 +22,14 @@ class StructureValuesClassFactory:
     }
 
     @classmethod
-    def _CreateClassTemplate(cls, data_type_definition):
-        """Creates the class template.
+    def _CreateClassDocstring(cls, data_type_definition):
+        """Creates the class docstring.
 
         Args:
           data_type_definition (DataTypeDefinition): data type definition.
 
         Returns:
-          str: class template.
+          str: class docstring.
         """
         type_name = data_type_definition.name
 
@@ -59,8 +38,6 @@ class StructureValuesClassFactory:
             type_description = type_description[:-1]
 
         class_attributes_description = []
-        init_arguments = []
-        instance_attributes = []
 
         for member_definition in data_type_definition.members:
             attribute_name = member_definition.name
@@ -69,59 +46,28 @@ class StructureValuesClassFactory:
             while description.endswith("."):
                 description = description[:-1]
 
-            member_data_type = getattr(member_definition, "member_data_type", "")
+            member_data_type = (
+                getattr(member_definition, "member_data_type", None) or ""
+            )
             if isinstance(member_definition, data_types.MemberDataTypeDefinition):
                 member_definition = member_definition.member_data_type_definition
 
             member_type_indicator = member_definition.TYPE_INDICATOR
             if member_type_indicator == definitions.TYPE_INDICATOR_SEQUENCE:
-                element_type_indicator = member_definition.element_data_type
+                element_type_indicator = member_definition.element_data_type or ""
                 member_type_indicator = f"tuple[{element_type_indicator:s}]"
             else:
                 member_type_indicator = cls._PYTHON_NATIVE_TYPES.get(
                     member_type_indicator, member_data_type
                 )
 
-            argument = f"{attribute_name:s}=None"
-            definition = f"    self.{attribute_name:s} = {attribute_name:s}"
             description = (
-                f"    {attribute_name:s} ({member_type_indicator:s}): "
-                f"{description:s}."
+                f"  {attribute_name:s} ({member_type_indicator:s}): {description:s}."
             )
-
             class_attributes_description.append(description)
-            init_arguments.append(argument)
-            instance_attributes.append(definition)
 
-        class_attributes_description = "\n".join(sorted(class_attributes_description))
-        init_arguments = ", ".join(init_arguments)
-        instance_attributes = "\n".join(sorted(instance_attributes))
-
-        template_values = {
-            "class_attributes_description": class_attributes_description,
-            "init_arguments": init_arguments,
-            "instance_attributes": instance_attributes,
-            "type_description": type_description,
-            "type_name": type_name,
-        }
-
-        return cls._CLASS_TEMPLATE.format(**template_values)
-
-    @classmethod
-    def _IsIdentifier(cls, string):
-        """Checks if a string contains an identifier.
-
-        Args:
-          string (str): string to check.
-
-        Returns:
-          bool: True if the string contains an identifier, False otherwise.
-        """
-        return (
-            string
-            and not string[0].isdigit()
-            and all(character.isalnum() or character == "_" for character in string)
-        )
+        attributes_block = "\n".join(sorted(class_attributes_description))
+        return f"{type_description:s}.\n\nAttributes:\n{attributes_block:s}\n"
 
     @classmethod
     def _ValidateDataTypeDefinition(cls, data_type_definition):
@@ -133,7 +79,10 @@ class StructureValuesClassFactory:
         Raises:
           ValueError: if the data type definition is not considered valid.
         """
-        if not cls._IsIdentifier(data_type_definition.name):
+        if (
+            not isinstance(data_type_definition.name, str)
+            or not data_type_definition.name.isidentifier()
+        ):
             raise ValueError(
                 f"Data type definition name: {data_type_definition.name!s} not "
                 f"a valid identifier"
@@ -157,7 +106,7 @@ class StructureValuesClassFactory:
         for member_definition in members:
             attribute_name = member_definition.name
 
-            if not cls._IsIdentifier(attribute_name):
+            if not isinstance(attribute_name, str) or not attribute_name.isidentifier():
                 raise ValueError(
                     f"Attribute name: {attribute_name!s} not a valid identifier"
                 )
@@ -187,17 +136,25 @@ class StructureValuesClassFactory:
         """
         cls._ValidateDataTypeDefinition(data_type_definition)
 
-        class_definition = cls._CreateClassTemplate(data_type_definition)
-
-        namespace = {
-            "__builtins__": {"object": builtins.object, "super": builtins.super},
-            "__name__": f"{data_type_definition.name:s}",
-        }
-
-        if sys.version_info[0] >= 3:
-            # pylint: disable=no-member
-            namespace["__builtins__"]["__build_class__"] = builtins.__build_class__
-
-        exec(class_definition, namespace)  # pylint: disable=exec-used
-
-        return namespace[data_type_definition.name]
+        fields = [
+            (member_definition.name, object, None)
+            for member_definition in data_type_definition.members
+        ]
+        if sys.version_info >= (3, 12):
+            structure_values_class = dataclasses.make_dataclass(
+                data_type_definition.name,
+                fields,
+                eq=False,
+                repr=False,
+                module=data_type_definition.name,
+            )
+        else:
+            structure_values_class = dataclasses.make_dataclass(
+                data_type_definition.name,
+                fields,
+                eq=False,
+                repr=False,
+            )
+            structure_values_class.__module__ = data_type_definition.name
+        structure_values_class.__doc__ = cls._CreateClassDocstring(data_type_definition)
+        return structure_values_class

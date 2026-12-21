@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Tests for the data type definitions readers."""
 
 import io
@@ -24,7 +25,9 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         definition_values = {
             "aliases": ["BOOL"],
             "attributes": {
+                "false_value": 0xFF,
                 "size": 4,
+                "true_value": 1,
             },
             "description": "32-bit boolean type",
         }
@@ -37,6 +40,8 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         )
         self.assertIsNotNone(data_type_definition)
         self.assertIsInstance(data_type_definition, data_types.BooleanDefinition)
+        self.assertEqual(data_type_definition.false_value, 0xFF)
+        self.assertEqual(data_type_definition.true_value, 1)
 
     def testReadCharacterDataTypeDefinition(self):
         """Tests the _ReadCharacterDataTypeDefinition function."""
@@ -83,6 +88,11 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         with self.assertRaises(errors.DefinitionReaderError):
             definitions_reader._ReadConstantDataTypeDefinition(
                 definitions_registry, definition_values, "const"
+            )
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadConstantDataTypeDefinition(
+                definitions_registry, definition_values, "const", is_member=True
             )
 
     def testReadDataTypeDefinition(self):
@@ -145,6 +155,30 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
 
         definition_values["attributes"]["byte_order"] = "big-endian"
 
+        # Test with unsupported attribute.
+        definition_values["attributes"]["bogus"] = "value"
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadDataTypeDefinitionWithMembers(
+                definitions_registry,
+                definition_values,
+                data_types.StructureDefinition,
+                "point3d",
+            )
+
+        del definition_values["attributes"]["bogus"]
+
+        # Test with duplicate member name.
+        definition_values["members"].append({"name": "x", "data_type": "int32"})
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadDataTypeDefinitionWithMembers(
+                definitions_registry,
+                definition_values,
+                data_types.StructureDefinition,
+                "point3d",
+            )
+
     def testReadElementSequenceDataTypeDefinition(self):
         """Tests the _ReadElementSequenceDataTypeDefinition function."""
         definition_values = {
@@ -181,7 +215,7 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
                 definitions_reader._SUPPORTED_DEFINITION_VALUES_ELEMENTS_DATA_TYPE,
             )
 
-        definition_values["attributes"] = None
+        del definition_values["attributes"]
 
         # Test with undefined element data type.
         definition_values["element_data_type"] = "bogus"
@@ -369,6 +403,11 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
                 definitions_registry, definition_values, "enum"
             )
 
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadEnumerationDataTypeDefinition(
+                definitions_registry, definition_values, "enum", is_member=True
+            )
+
     def testReadFixedSizeDataTypeDefinition(self):
         """Tests the _ReadFixedSizeDataTypeDefinition function."""
         definition_values = {
@@ -395,18 +434,34 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         self.assertEqual(data_type_definition.size, 4)
 
         # Test with incorrect size.
-        definition_values["attributes"]["size"] = "bogus"
+        for bad_size in ("bogus", None, [4], True):
+            definition_values["attributes"]["size"] = bad_size
 
-        with self.assertRaises(errors.DefinitionReaderError):
-            definitions_reader._ReadFixedSizeDataTypeDefinition(
-                definitions_registry,
-                definition_values,
-                data_types.IntegerDefinition,
-                "int32",
-                definitions_reader._SUPPORTED_ATTRIBUTES_INTEGER,
-            )
+            with self.assertRaises(errors.DefinitionReaderError):
+                definitions_reader._ReadFixedSizeDataTypeDefinition(
+                    definitions_registry,
+                    definition_values,
+                    data_types.IntegerDefinition,
+                    "int32",
+                    definitions_reader._SUPPORTED_ATTRIBUTES_INTEGER,
+                )
+
+        # String integer size is converted to int.
+        definition_values["attributes"]["size"] = "4"
+        converted_definition = definitions_reader._ReadFixedSizeDataTypeDefinition(
+            definitions_registry,
+            definition_values,
+            data_types.IntegerDefinition,
+            "int32",
+            definitions_reader._SUPPORTED_ATTRIBUTES_INTEGER,
+            supported_size_values=(1, 2, 4, 8),
+        )
+        self.assertEqual(converted_definition.size, 4)
 
         definition_values["attributes"]["size"] = 4
+
+        reader_error = errors.DefinitionReaderError("int32", "bad size")
+        self.assertEqual(str(reader_error), "int32: bad size")
 
     def testReadFloatingPointDataTypeDefinition(self):
         """Tests the _ReadFloatingPointDataTypeDefinition function."""
@@ -453,6 +508,45 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
         self.assertEqual(layout_element.data_type, "file_header")
         self.assertEqual(layout_element.offset, 0)
 
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadFormatDataTypeDefinition(
+                definitions_registry, definition_values, "lnk", is_member=True
+            )
+
+        # Test with unsupported attribute.
+        definition_values["attributes"] = {"bogus": "value"}
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadFormatDataTypeDefinition(
+                definitions_registry, definition_values, "lnk"
+            )
+
+        # Test with unsupported byte order.
+        definition_values["attributes"] = {"byte_order": "bogus"}
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadFormatDataTypeDefinition(
+                definitions_registry, definition_values, "lnk"
+            )
+
+        del definition_values["attributes"]
+
+        # Test with layout element missing data type.
+        definition_values["layout"] = [{"offset": 0}]
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadFormatDataTypeDefinition(
+                definitions_registry, definition_values, "lnk"
+            )
+
+        # Test with layout element containing unsupported value.
+        definition_values["layout"] = [{"data_type": "file_header", "bogus": 0}]
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadFormatDataTypeDefinition(
+                definitions_registry, definition_values, "lnk"
+            )
+
     def testReadIntegerDataTypeDefinition(self):
         """Tests the _ReadIntegerDataTypeDefinition function."""
         definition_values = {
@@ -492,25 +586,6 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
             )
 
         definition_values["attributes"]["size"] = 4
-
-    def testReadLayoutDataTypeDefinition(self):
-        """Tests the _ReadLayoutDataTypeDefinition function."""
-        definition_values = {
-            "description": "layout data type",
-        }
-
-        definitions_registry = registry.DataTypeDefinitionsRegistry()
-        definitions_reader = reader.DataTypeDefinitionsReader()
-
-        data_type_definition = definitions_reader._ReadLayoutDataTypeDefinition(
-            definitions_registry,
-            definition_values,
-            data_types.FormatDefinition,
-            "format",
-            definitions_reader._SUPPORTED_DEFINITION_VALUES_DATA_TYPE,
-        )
-        self.assertIsNotNone(data_type_definition)
-        self.assertIsInstance(data_type_definition, data_types.FormatDefinition)
 
     def testReadMemberDataTypeDefinitionMember(self):
         """Tests the _ReadMemberDataTypeDefinitionMember function."""
@@ -569,38 +644,97 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
                 definitions_registry, definition_values, "point3d"
             )
 
-    def testReadSemanticDataTypeDefinition(self):
-        """Tests the _ReadSemanticDataTypeDefinition function."""
+        # Test definitions values with both value and values.
         definition_values = {
-            "description": "semantic data type",
+            "name": "x",
+            "data_type": "int32",
+            "value": 1,
+            "values": [1, 2],
         }
 
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadMemberDataTypeDefinitionMember(
+                definitions_registry, definition_values, "point3d"
+            )
+
+        # Test member type callback raising DefinitionReaderError.
+        definition_values = {"name": "x", "type": "structure"}
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadMemberDataTypeDefinitionMember(
+                definitions_registry, definition_values, "point3d"
+            )
+
+        # Test member with unsupported definition values.
+        definition_values = {"name": "x", "data_type": "int32", "bogus": "value"}
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadMemberDataTypeDefinitionMember(
+                definitions_registry, definition_values, "point3d"
+            )
+
+        # Inline typed member with value preserves aliases and description.
+        inline_values = {
+            "aliases": ["SIG"],
+            "description": "File signature",
+            "element_data_type": "int32",
+            "elements_data_size": 4,
+            "name": "signature",
+            "type": "stream",
+            "value": "test",
+        }
+        inline_member = definitions_reader._ReadMemberDataTypeDefinitionMember(
+            definitions_registry, inline_values, "header"
+        )
+        self.assertEqual(inline_member.aliases, ["SIG"])
+        self.assertEqual(inline_member.description, "File signature")
+
+    def testReadPaddingDataTypeDefinition(self):
+        """Tests the _ReadPaddingDataTypeDefinition function."""
         definitions_registry = registry.DataTypeDefinitionsRegistry()
         definitions_reader = reader.DataTypeDefinitionsReader()
 
-        data_type_definition = definitions_reader._ReadSemanticDataTypeDefinition(
-            definitions_registry,
-            definition_values,
-            data_types.EnumerationDefinition,
-            "enum",
-            definitions_reader._SUPPORTED_DEFINITION_VALUES_ENUMERATION,
+        definition_values = {"alignment_size": 4}
+
+        data_type_definition = definitions_reader._ReadPaddingDataTypeDefinition(
+            definitions_registry, definition_values, "padding", is_member=True
         )
         self.assertIsNotNone(data_type_definition)
-        self.assertIsInstance(data_type_definition, data_types.EnumerationDefinition)
+        self.assertIsInstance(data_type_definition, data_types.PaddingDefinition)
 
-        # Test with attributes.
-        definition_values["attributes"] = {}
-
+        # Test missing alignment_size.
         with self.assertRaises(errors.DefinitionReaderError):
-            definitions_reader._ReadSemanticDataTypeDefinition(
-                definitions_registry,
-                definition_values,
-                data_types.EnumerationDefinition,
-                "enum",
-                definitions_reader._SUPPORTED_DEFINITION_VALUES_ENUMERATION,
+            definitions_reader._ReadPaddingDataTypeDefinition(
+                definitions_registry, {}, "padding", is_member=True
             )
 
-        definition_values["attributes"] = None
+        # Test non-integer alignment_size.
+        for bad_alignment in ("bogus", [4], True):
+            with self.assertRaises(errors.DefinitionReaderError):
+                definitions_reader._ReadPaddingDataTypeDefinition(
+                    definitions_registry,
+                    {"alignment_size": bad_alignment},
+                    "padding",
+                    is_member=True,
+                )
+
+        # String integer alignment_size is converted to int.
+        string_padding = definitions_reader._ReadPaddingDataTypeDefinition(
+            definitions_registry,
+            {"alignment_size": "8"},
+            "padding",
+            is_member=True,
+        )
+        self.assertEqual(string_padding.alignment_size, 8)
+
+        # Test unsupported alignment_size value.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadPaddingDataTypeDefinition(
+                definitions_registry,
+                {"alignment_size": 3},
+                "padding",
+                is_member=True,
+            )
 
     def testReadSequenceDataTypeDefinition(self):
         """Tests the _ReadSequenceDataTypeDefinition function."""
@@ -659,6 +793,30 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
             )
 
         definition_values["attributes"]["byte_order"] = "little-endian"
+
+        # Test as member.
+        member_values = {"name": "x", "type": "integer"}
+        data_type_definition = definitions_reader._ReadStorageDataTypeDefinition(
+            definitions_registry,
+            member_values,
+            data_types.IntegerDefinition,
+            "int32",
+            definitions_reader._SUPPORTED_ATTRIBUTES_INTEGER,
+            is_member=True,
+        )
+        self.assertIsNotNone(data_type_definition)
+
+        # Test with unsupported attribute.
+        definition_values["attributes"]["bogus"] = "value"
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStorageDataTypeDefinition(
+                definitions_registry,
+                definition_values,
+                data_types.IntegerDefinition,
+                "int32",
+                definitions_reader._SUPPORTED_ATTRIBUTES_INTEGER,
+            )
 
     def testReadStreamDataTypeDefinition(self):
         """Tests the _ReadStreamDataTypeDefinition function."""
@@ -751,8 +909,205 @@ class DataTypeDefinitionsReaderTest(test_lib.BaseTestCase):
                 definitions_registry, definition_values, "point3d"
             )
 
-    # TODO: add tests for _ReadStructureFamilyDataTypeDefinition
-    # TODO: add tests for _ReadStructureGroupDataTypeDefinition
+    def testReadStructureFamilyDataTypeDefinition(self):
+        """Tests the _ReadStructureFamilyDataTypeDefinition function."""
+        definitions_file = self._GetTestFilePath(["structure_family.yaml"])
+        definitions_registry = self._CreateDefinitionRegistryFromFile(definitions_file)
+        definitions_reader = reader.DataTypeDefinitionsReader()
+
+        definition_values = {
+            "base": "group_descriptor_base",
+            "members": ["group_descriptor_ext2", "group_descriptor_ext4"],
+        }
+
+        data_type_definition = (
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry, definition_values, "test_family"
+            )
+        )
+        self.assertIsNotNone(data_type_definition)
+        self.assertIsInstance(
+            data_type_definition, data_types.StructureFamilyDefinition
+        )
+
+        # Test as member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry, definition_values, "test_family", is_member=True
+            )
+
+        # Test with unsupported definition values.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {**definition_values, "bogus": "value"},
+                "test_family",
+            )
+
+        # Test with missing base.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {"members": ["group_descriptor_ext2"]},
+                "test_family",
+            )
+
+        # Test with undefined base.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {"base": "bogus", "members": ["group_descriptor_ext2"]},
+                "test_family",
+            )
+
+        # Test with missing members.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {"base": "group_descriptor_base"},
+                "test_family",
+            )
+
+        # Test with undefined member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {"base": "group_descriptor_base", "members": ["bogus"]},
+                "test_family",
+            )
+
+        # Test with duplicate member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureFamilyDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "group_descriptor_base",
+                    "members": ["group_descriptor_ext2", "group_descriptor_ext2"],
+                },
+                "test_family",
+            )
+
+    def testReadStructureGroupDataTypeDefinition(self):
+        """Tests the _ReadStructureGroupDataTypeDefinition function."""
+        definitions_file = self._GetTestFilePath(["structure_group.yaml"])
+        definitions_registry = self._CreateDefinitionRegistryFromFile(definitions_file)
+        definitions_reader = reader.DataTypeDefinitionsReader()
+
+        definition_values = {
+            "base": "bsm_token_base",
+            "default": "bsm_token_base",
+            "identifier": "token_type",
+            "members": ["bsm_token_arg32", "bsm_token_arg64"],
+        }
+
+        data_type_definition = definitions_reader._ReadStructureGroupDataTypeDefinition(
+            definitions_registry, definition_values, "test_group"
+        )
+        self.assertIsNotNone(data_type_definition)
+        self.assertIsInstance(data_type_definition, data_types.StructureGroupDefinition)
+        self.assertIsNotNone(data_type_definition.default)
+
+        # Test as member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry, definition_values, "test_group", is_member=True
+            )
+
+        # Test with unsupported definition values.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {**definition_values, "bogus": "value"},
+                "test_group",
+            )
+
+        # Test with missing base.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {"identifier": "token_type", "members": ["bsm_token_arg32"]},
+                "test_group",
+            )
+
+        # Test with undefined base.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "bogus",
+                    "identifier": "token_type",
+                    "members": ["bsm_token_arg32"],
+                },
+                "test_group",
+            )
+
+        # Test with missing identifier.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {"base": "bsm_token_base", "members": ["bsm_token_arg32"]},
+                "test_group",
+            )
+
+        # Test with undefined default.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "bsm_token_base",
+                    "default": "bogus",
+                    "identifier": "token_type",
+                    "members": ["bsm_token_arg32"],
+                },
+                "test_group",
+            )
+
+        # Test with missing members.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {"base": "bsm_token_base", "identifier": "token_type"},
+                "test_group",
+            )
+
+        # Test with undefined member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "bsm_token_base",
+                    "identifier": "token_type",
+                    "members": ["bogus"],
+                },
+                "test_group",
+            )
+
+        # Test with member missing identifier.
+        no_id_struct = data_types.StructureDefinition("no_id_struct")
+        definitions_registry.RegisterDefinition(no_id_struct)
+
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "bsm_token_base",
+                    "identifier": "token_type",
+                    "members": ["no_id_struct"],
+                },
+                "test_group",
+            )
+
+        # Test with duplicate member.
+        with self.assertRaises(errors.DefinitionReaderError):
+            definitions_reader._ReadStructureGroupDataTypeDefinition(
+                definitions_registry,
+                {
+                    "base": "bsm_token_base",
+                    "identifier": "token_type",
+                    "members": ["bsm_token_arg32", "bsm_token_arg32"],
+                },
+                "test_group",
+            )
 
     def testReadUnionDataTypeDefinition(self):
         """Tests the _ReadUnionDataTypeDefinition function."""
@@ -864,12 +1219,62 @@ class DataTypeDefinitionsFileReaderTest(test_lib.BaseTestCase):
         definitions_reader.ReadFile(definitions_registry, definitions_file)
 
 
+class TestYAMLDataTypeDefinitionsFileReader(reader.YAMLDataTypeDefinitionsFileReader):
+    """YAML data type definitions file reader for testing."""
+
+    # pylint: disable=redundant-returns-doc,unused-argument
+
+    def _ReadDefinition(self, definitions_registry, definition_values):
+        """Reads a data type definition.
+
+        Args:
+          definitions_registry (DataTypeDefinitionsRegistry): data type
+              definitions registry.
+          definition_values (dict[str, object]): definition values.
+
+        Returns:
+          DataTypeDefinition: data type definition or None.
+        """
+        return None
+
+
 class YAMLDataTypeDefinitionsFileReaderTest(test_lib.BaseTestCase):
     """YAML data type definitions reader tests."""
 
     # pylint: disable=protected-access
 
-    # TODO: add tests for _GetFormatErrorLocation
+    def testGetFormatErrorLocation(self):
+        """Tests the _GetFormatErrorLocation function."""
+        definitions_reader = reader.YAMLDataTypeDefinitionsFileReader()
+
+        location = definitions_reader._GetFormatErrorLocation({"name": "int32"}, None)
+        self.assertEqual(location, "in: int32")
+
+        last_definition = data_types.IntegerDefinition("int16")
+        location = definitions_reader._GetFormatErrorLocation({}, last_definition)
+        self.assertEqual(location, "after: int16")
+
+        location = definitions_reader._GetFormatErrorLocation({}, None)
+        self.assertEqual(location, "at start")
+
+    def testReadFileObjectErrors(self):
+        """Tests the ReadFileObject function error handling."""
+        definitions_registry = registry.DataTypeDefinitionsRegistry()
+        definitions_reader = reader.YAMLDataTypeDefinitionsFileReader()
+
+        yaml_data = b"name: 'unclosed"
+        with self.assertRaises(errors.FormatError):
+            definitions_reader.ReadFileObject(
+                definitions_registry, io.BytesIO(yaml_data)
+            )
+
+        definitions_reader = TestYAMLDataTypeDefinitionsFileReader()
+
+        yaml_data = b"name: int8\ntype: integer\n"
+        with self.assertRaises(errors.FormatError):
+            definitions_reader.ReadFileObject(
+                definitions_registry, io.BytesIO(yaml_data)
+            )
 
     def testReadFileObjectBoolean(self):
         """Tests the ReadFileObject function of a boolean data type."""
@@ -1639,6 +2044,106 @@ class YAMLDataTypeDefinitionsFileReaderTest(test_lib.BaseTestCase):
 
         byte_size = data_type_definition.GetByteSize()
         self.assertEqual(byte_size, 16)
+
+    def testReadFileObjectInvalidYAML(self):
+        """Tests ReadFileObject raises FormatError on malformed YAML."""
+        definitions_reader = reader.YAMLDataTypeDefinitionsFileReader()
+
+        for invalid_yaml in (
+            "name: [unclosed\n",
+            "name: *undefined_alias\n",
+            "- not_a_mapping\n",
+            "name: 123\ntype: integer\n",
+            "name: s\ntype: [integer]\n",
+            "name: s\ntype: integer\naliases: LONG\n",
+            "name: s\ntype: integer\nattributes: [size]\n",
+            'name: b\ntype: boolean\nattributes:\n  size: 1\n  false_value: "0"\n',
+            "name: b\ntype: boolean\nattributes:\n  size: 1\n  true_value: true\n",
+            "name: s\ntype: structure\nmembers: bad\n",
+            "name: s\ntype: structure\nmembers: [not_a_mapping]\n",
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: 123\n  data_type: b\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: x\n  data_type: 123\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                "- name: x\n  data_type: b\n  values: test\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: structure\nmembers:\n"
+                '- name: x\n  data_type: b\n  value: "\u2603"\n'
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_data_size: true\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_data_size: [4]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "number_of_elements: true\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "number_of_elements: [4]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: s\ntype: stream\nelement_data_type: b\n"
+                "elements_terminator: '\xff'\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: f\ntype: structure-family\nbase: b\nmembers: bad\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: f\ntype: structure-family\nbase: b\nmembers: [123]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "default: 123\nmembers: [b]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: bad\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: [123]\n"
+            ),
+            (
+                "name: b\ntype: integer\nattributes: {size: 1}\n---\n"
+                "name: g\ntype: structure-group\nbase: b\nidentifier: x\n"
+                "members: [b]\n"
+            ),
+            "name: e\ntype: enumeration\nvalues: bad\n",
+            "name: e\ntype: enumeration\nvalues: [1]\n",
+            "name: f\ntype: format\nlayout: bad\n",
+            "name: f\ntype: format\nlayout: [not_a_mapping]\n",
+        ):
+            definitions_registry = registry.DataTypeDefinitionsRegistry()
+            with self.assertRaises(errors.FormatError):
+                definitions_reader.ReadFileObject(
+                    definitions_registry, io.StringIO(invalid_yaml)
+                )
 
 
 if __name__ == "__main__":

@@ -16,11 +16,12 @@ class ByteStreamOperation:
     # pylint: disable=redundant-returns-doc
 
     @abc.abstractmethod
-    def ReadFrom(self, byte_stream):
+    def ReadFrom(self, byte_stream, byte_offset=0):
         """Read values from a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
+          byte_offset (Optional[int]): offset into the byte stream where to start.
 
         Returns:
           tuple[object, ...]: values copies from the byte stream.
@@ -56,11 +57,12 @@ class IntegerOperation(ByteStreamOperation):
         self._is_signed = is_signed
         self._number_of_values = number_of_values
 
-    def ReadFrom(self, byte_stream):
+    def ReadFrom(self, byte_stream, byte_offset=0):
         """Reads integers from a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
+          byte_offset (Optional[int]): offset into the byte stream where to start.
 
         Returns:
           tuple[int, ...]: integer values.
@@ -71,7 +73,11 @@ class IntegerOperation(ByteStreamOperation):
         try:
             byte_stream = memoryview(byte_stream).cast("B")
             data_size = self._byte_size * self._number_of_values
-            if len(byte_stream) < data_size:
+            byte_offset = operator.index(byte_offset)
+            if byte_offset < 0:
+                byte_offset += len(byte_stream)
+            end_offset = byte_offset + data_size
+            if byte_offset < 0 or end_offset > len(byte_stream):
                 raise ValueError("Byte stream too small")
             return tuple(
                 int.from_bytes(
@@ -79,7 +85,7 @@ class IntegerOperation(ByteStreamOperation):
                     self._byte_order,
                     signed=self._is_signed,
                 )
-                for offset in range(0, data_size, self._byte_size)
+                for offset in range(byte_offset, end_offset, self._byte_size)
             )
         except (TypeError, ValueError) as exception:
             raise OSError(f"Unable to read byte stream with error: {exception!s}")
@@ -133,13 +139,13 @@ class StructOperation(ByteStreamOperation):
 
         super().__init__()
         self._struct = struct_object
-        self._struct_format_string = format_string
 
-    def ReadFrom(self, byte_stream):
+    def ReadFrom(self, byte_stream, byte_offset=0):
         """Read values from a byte stream.
 
         Args:
           byte_stream (bytes): byte stream.
+          byte_offset (Optional[int]): offset into the byte stream where to start.
 
         Returns:
           tuple[object, ...]: values copies from the byte stream.
@@ -148,7 +154,7 @@ class StructOperation(ByteStreamOperation):
           OSError: if byte stream cannot be read.
         """
         try:
-            return self._struct.unpack_from(byte_stream)
+            return self._struct.unpack_from(byte_stream, byte_offset)
         except (TypeError, struct.error) as exception:
             raise OSError(f"Unable to read byte stream with error: {exception!s}")
 

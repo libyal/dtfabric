@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Tests for the data type definitions registry."""
 
 import unittest
@@ -42,6 +43,25 @@ class DataTypeDefinitionsRegistryTest(test_lib.BaseTestCase):
 
         with self.assertRaises(KeyError):
             definitions_registry.DeregisterDefinition(data_type_definition)
+
+        # Deregistering must clear aliases so the definition can be re-registered.
+        definitions_registry.RegisterDefinition(data_type_definition)
+        self.assertIs(
+            definitions_registry.GetDefinitionByName("LONG"), data_type_definition
+        )
+        # Case-insensitive alias collision checks.
+        with self.assertRaises(KeyError):
+            definitions_registry.RegisterDefinition(
+                data_types.IntegerDefinition("long", description="shadowing alias")
+            )
+        with self.assertRaises(KeyError):
+            definitions_registry.RegisterDefinition(
+                data_types.IntegerDefinition(
+                    "other", aliases=["INT32"], description="shadowing name"
+                )
+            )
+        definitions_registry.DeregisterDefinition(data_type_definition)
+        self.assertIsNone(definitions_registry.GetDefinitionByName("LONG"))
 
     def testGetDefinitionByName(self):
         """Tests the GetDefinitionByName function."""

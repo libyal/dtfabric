@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Tests for the data type definitions."""
 
 import unittest
@@ -144,7 +145,20 @@ class ElementSequenceDataTypeDefinitionTest(test_lib.BaseTestCase):
         byte_size = data_type_definition.GetByteSize()
         self.assertEqual(byte_size, 128)
 
-        # TODO: test self.element_data_type_definition.GetByteSize() returns None
+        data_type_definition.elements_data_size = 0
+        data_type_definition.number_of_elements = 32
+        element_definition.size = None
+        byte_size = data_type_definition.GetByteSize()
+        self.assertIsNone(byte_size)
+
+        element_definition.size = 4
+        data_type_definition.elements_data_size = 0
+        data_type_definition.number_of_elements = None
+        self.assertEqual(data_type_definition.GetByteSize(), 0)
+
+        data_type_definition.elements_data_size = None
+        data_type_definition.number_of_elements = 0
+        self.assertEqual(data_type_definition.GetByteSize(), 0)
 
 
 class SequenceDefinitionTest(test_lib.BaseTestCase):
@@ -369,6 +383,22 @@ class StructureDefinitionTest(test_lib.BaseTestCase):
         byte_size = data_type_definition.GetByteSize()
         self.assertEqual(byte_size, 4)
 
+        # Wrapped value-checked padding without condition preserves fixed size.
+        padded_struct = data_types.StructureDefinition("padded_struct")
+        uint16_def = data_types.IntegerDefinition("uint16")
+        uint16_def.size = 2
+        padded_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition("size", uint16_def, data_type="uint16")
+        )
+        padded_struct.AddMemberDefinition(
+            data_types.MemberDataTypeDefinition(
+                "pad",
+                data_types.PaddingDefinition("pad", alignment_size=4),
+                values=[b"\x00\x00"],
+            )
+        )
+        self.assertEqual(padded_struct.GetByteSize(), 4)
+
     def testIsComposite(self):
         """Tests the IsComposite function."""
         data_type_definition = data_types.StructureDefinition(
@@ -430,7 +460,19 @@ class UnionDefinitionTest(test_lib.BaseTestCase):
         byte_size = data_type_definition.GetByteSize()
         self.assertEqual(byte_size, 4)
 
-        # TODO: test member_definition.GetByteSize() returns None
+        data_type_definition = data_types.UnionDefinition(
+            "my_union_type", aliases=["MY_UNION_TYPE"], description="my union type"
+        )
+        unsized_member_definition = data_types.MemberDataTypeDefinition(
+            "my_unsized_member",
+            None,
+            data_type="int32",
+            description="my unsized member",
+        )
+        data_type_definition.AddMemberDefinition(unsized_member_definition)
+
+        byte_size = data_type_definition.GetByteSize()
+        self.assertIsNone(byte_size)
 
     def testIsComposite(self):
         """Tests the IsComposite function."""
@@ -538,6 +580,7 @@ class FormatDefinitionTest(test_lib.BaseTestCase):
             "format", description="data format"
         )
         self.assertIsNotNone(data_type_definition)
+        self.assertEqual(data_type_definition.byte_order, definitions.BYTE_ORDER_NATIVE)
 
 
 class StructureFamilyDefinitionTest(test_lib.BaseTestCase):
@@ -573,6 +616,19 @@ class StructureFamilyDefinitionTest(test_lib.BaseTestCase):
 
         with self.assertRaises(KeyError):
             data_type_definition.AddMemberDefinition(group_member_definition)
+
+    def testSetBaseDefinition(self):
+        """Tests the SetBaseDefinition function."""
+        base_definition = data_types.StructureDefinition(
+            "base", description="my base structure type"
+        )
+        data_type_definition = data_types.StructureFamilyDefinition(
+            "family", None, description="structure family"
+        )
+        self.assertIsNone(data_type_definition.base)
+
+        data_type_definition.SetBaseDefinition(base_definition)
+        self.assertEqual(data_type_definition.base, base_definition)
 
 
 class StructureGroupDefinitionTest(test_lib.BaseTestCase):

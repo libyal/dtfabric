@@ -13,21 +13,21 @@ class DefinitionReaderError(Error):
     """Error that is raised by the definition reader.
 
     Attributes:
-      name (str): name of the definition.
       message (str): error message.
+      name (str): name of the definition.
     """
 
-    def __init__(self, name: str, message: str) -> None:
+    def __init__(self, name, message):
         """Initializes an error.
 
         Args:
           name (str): name of the definition.
           message (str): error message.
         """
-        # pylint: disable=super-init-not-called
-        # Do not call initialize of the super class.
-        self.name: str = name
-        self.message: str = message
+        error_name = name or "<NAMELESS>"
+        super().__init__(f"{error_name:s}: {message:s}")
+        self.message = message
+        self.name = name
 
 
 class FoldingError(Error):

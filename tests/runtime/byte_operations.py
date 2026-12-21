@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Tests for the byte stream operations."""
 
 import unittest
@@ -19,6 +20,16 @@ class IntegerOperationTest(test_lib.BaseTestCase):
         self.assertEqual(
             operation.ReadFrom(bytearray(byte_stream)), (0x563412, 0xBC9A78)
         )
+        for byte_offset in (1, -6):
+            with self.subTest(byte_offset=byte_offset):
+                self.assertEqual(
+                    operation.ReadFrom(byte_stream, byte_offset=byte_offset),
+                    (0x785634, 0xFFBC9A),
+                )
+        for byte_offset in (2, -8):
+            with self.subTest(byte_offset=byte_offset):
+                with self.assertRaises(OSError):
+                    operation.ReadFrom(byte_stream, byte_offset=byte_offset)
         for value in (None, b"\x00" * 5, [0] * 6, memoryview(byte_stream)[::2]):
             with self.subTest(value=value):
                 with self.assertRaises(OSError):
@@ -53,6 +64,11 @@ class StructOperationTest(test_lib.BaseTestCase):
         byte_stream_operation = byte_operations.StructOperation("<i")
 
         value = byte_stream_operation.ReadFrom(b"\x12\x34\x56\x78")
+        self.assertEqual(value, tuple([0x78563412]))
+
+        value = byte_stream_operation.ReadFrom(
+            b"\x00\x00\x12\x34\x56\x78", byte_offset=2
+        )
         self.assertEqual(value, tuple([0x78563412]))
 
         with self.assertRaises(OSError):
