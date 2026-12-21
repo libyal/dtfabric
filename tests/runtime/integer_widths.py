@@ -157,6 +157,19 @@ class IntegerWidthsTest(unittest.TestCase):
                 for size in (1, 3, 6, 2):
                     self.assertEqual(getattr(actual, f"value{size:d}"), -42)
 
+    def testEmptySequenceMap(self):
+        """Tests reading and writing empty integer sequences."""
+        for size in (3, 6):
+            with self.subTest(size=size):
+                definition = self._CreateDefinition(
+                    size, definitions.BYTE_ORDER_LITTLE_ENDIAN, True
+                )
+                sequence = data_types.SequenceDefinition("numbers", definition)
+                sequence.number_of_elements = 0
+                data_type_map = data_maps.SequenceMap(sequence)
+                self.assertEqual(data_type_map.MapByteStream(b""), ())
+                self.assertEqual(data_type_map.FoldByteStream(()), b"")
+
     def testDynamicSequenceMap(self):
         """Tests reading integers through the composite sequence path."""
         for size in (3, 6):
