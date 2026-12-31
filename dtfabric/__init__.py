@@ -1,3 +1,3 @@
 """Data type fabric."""
 
-__version__ = "20261220"
+__version__ = "20261231"
