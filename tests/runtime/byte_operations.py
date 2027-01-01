@@ -9,6 +9,42 @@ from dtfabric.runtime import byte_operations
 from tests import test_lib
 
 
+class IntegerOperationTest(test_lib.BaseTestCase):
+    """Integer byte stream operation tests."""
+
+    def testReadFrom(self):
+        """Tests reading integer values from buffers."""
+        operation = byte_operations.IntegerOperation(3, "<", False, number_of_values=2)
+        byte_stream = b"\x12\x34\x56\x78\x9a\xbc\xff"
+        self.assertEqual(operation.ReadFrom(byte_stream), (0x563412, 0xBC9A78))
+        self.assertEqual(
+            operation.ReadFrom(bytearray(byte_stream)), (0x563412, 0xBC9A78)
+        )
+        for byte_offset in (1, -6):
+            with self.subTest(byte_offset=byte_offset):
+                self.assertEqual(
+                    operation.ReadFrom(byte_stream, byte_offset=byte_offset),
+                    (0x785634, 0xFFBC9A),
+                )
+        for byte_offset in (2, -8):
+            with self.subTest(byte_offset=byte_offset):
+                with self.assertRaises(OSError):
+                    operation.ReadFrom(byte_stream, byte_offset=byte_offset)
+        for value in (None, b"\x00" * 5, [0] * 6, memoryview(byte_stream)[::2]):
+            with self.subTest(value=value):
+                with self.assertRaises(OSError):
+                    operation.ReadFrom(value)
+
+    def testWriteTo(self):
+        """Tests writing integer values and rejecting invalid inputs."""
+        operation = byte_operations.IntegerOperation(6, ">", True)
+        self.assertEqual(operation.WriteTo((-42,)), b"\xff\xff\xff\xff\xff\xd6")
+        for values in (None, 42, (), (42, 84), (1.5,), (1 << 47,)):
+            with self.subTest(values=values):
+                with self.assertRaises(OSError):
+                    operation.WriteTo(values)
+
+
 class StructOperationTest(test_lib.BaseTestCase):
     """Python struct-base byte stream operation tests."""
 
